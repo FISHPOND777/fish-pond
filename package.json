@@ -1,0 +1,63 @@
+{
+  "name": "fish-pond-dsh",
+  "version": "0.8.4",
+  "description": "Fish Pond: turn DSH chat windows into a team with a shared task board, identities, meetings and a command panel.",
+  "type": "module",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "team",
+    "task-board",
+    "multi-agent",
+    "fish-pond",
+    "鱼塘",
+    "任务板",
+    "团队协作"
+  ],
+  "license": "MIT",
+  "author": "fish-pond",
+  "homepage": "https://github.com/FISHPOND777/fish-pond",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FISHPOND777/fish-pond.git"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5",
+    "node": ">=18"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.png",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "panel-server.js",
+    "setup.mjs",
+    "cordis.patch.yml",
+    "locale",
+    "icon.png",
+    "README.md",
+    "CHANGELOG.md",
+    "package.json",
+    "LICENSE",
+    "docs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}

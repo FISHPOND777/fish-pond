@@ -1,0 +1,14 @@
+- insert:
+    - id: fish-pond
+      name: 'fish-pond-dsh'
+      config:
+        # 发布体：pondRoot/teamsDir/activeTeam 三键不落本件（首次启动走代码默认 ~/Desktop/鱼塘「示例团队」）。
+        # 自定义团可在用户 profile 加 fish-pond config override（指定 pondRoot / teamsDir / activeTeam）。
+        # 注意：同 id patch 的 config 为整体替换（覆盖本件全部键），profile override 请重述全部要保留的键（含 autoArchiveMode/boardLimitBytes）；插件内另按默认逐键合并。
+        scanDelaySeconds: 30
+        scanIntervalMinutes: 10
+        scanCooldownMinutes: 10
+        # P2-3 批2影子模式：shadow＝只算候选提示不真搬；auto＝超闸先真自动归档（主人已拍）。
+        autoArchiveMode: auto
+        # P2-3 板容量上限：与判据库 闸.板总 同常量（考卷断言防漂移），writeText 唯一闸口经 板闸字节() 取本键。
+        boardLimitBytes: 8000

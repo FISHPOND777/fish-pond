@@ -1,0 +1,75 @@
+<svg width="640" height="300" viewBox="0 0 640 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Fish Pond plugin preview diagram">
+  <defs>
+    <style>
+      .bg{fill:#3a3f4b}
+      .panel{fill:#2b2f3a;stroke:#8a94a6;stroke-width:2}
+      .card{fill:#454b59;stroke:#9aa4b5;stroke-width:2;rx:6}
+      .dot{fill:#7fb3ff}
+      .dot2{fill:#ffb37f}
+      .dot3{fill:#7fff9a}
+      .bar{fill:#6a7386}
+      .gold{fill:#c9a227}
+      .gold2{fill:#e8c96a}
+      .board{fill:#2f3540;stroke:#b8860b;stroke-width:2;rx:6}
+      .row{fill:#4a5160;stroke:#7c8598;stroke-width:1.5;rx:4}
+      .arrow{stroke:#b8860b;stroke-width:3;fill:none}
+      .arrow2{stroke:#8a94a6;stroke-width:2.5;fill:none}
+    </style>
+  </defs>
+  <rect class="bg" x="0" y="0" width="640" height="300" rx="10"/>
+
+  <!-- 左侧：两个聊天窗口（成员） -->
+  <rect class="panel" x="28" y="34" width="150" height="196" rx="10"/>
+  <circle class="dot" cx="52" cy="62" r="11"/>
+  <rect class="bar" x="70" y="54" width="88" height="16" rx="4"/>
+  <rect class="card" x="44" y="90" width="118" height="52"/>
+  <rect class="bar" x="54" y="102" width="96" height="9" rx="3"/>
+  <rect class="bar" x="54" y="118" width="72" height="9" rx="3"/>
+  <rect class="card" x="44" y="152" width="118" height="52"/>
+  <rect class="bar" x="54" y="164" width="96" height="9" rx="3"/>
+  <rect class="bar" x="54" y="180" width="60" height="9" rx="3"/>
+
+  <rect class="panel" x="28" y="240" width="150" height="38" rx="8"/>
+  <circle class="dot2" cx="52" cy="259" r="10"/>
+  <rect class="bar" x="70" y="252" width="88" height="14" rx="4"/>
+
+  <!-- 中间：任务板 -->
+  <rect class="board" x="250" y="34" width="168" height="244" rx="10"/>
+  <rect class="gold" x="262" y="48" width="144" height="10" rx="4"/>
+  <rect class="row" x="264" y="74" width="140" height="42"/>
+  <rect class="bar" x="274" y="86" width="118" height="8" rx="3"/>
+  <rect class="bar" x="274" y="100" width="84" height="8" rx="3"/>
+  <rect class="row" x="264" y="126" width="140" height="42"/>
+  <rect class="bar" x="274" y="138" width="118" height="8" rx="3"/>
+  <rect class="bar" x="274" y="152" width="64" height="8" rx="3"/>
+  <rect class="row" x="264" y="178" width="140" height="42"/>
+  <rect class="bar" x="274" y="190" width="118" height="8" rx="3"/>
+  <rect class="bar" x="274" y="204" width="94" height="8" rx="3"/>
+  <rect class="gold2" x="264" y="232" width="140" height="30" rx="6"/>
+
+  <!-- 右侧：面板指挥台 -->
+  <rect class="panel" x="486" y="34" width="130" height="196" rx="10"/>
+  <rect class="gold2" x="500" y="50" width="102" height="34" rx="8"/>
+  <rect class="card" x="500" y="96" width="102" height="40"/>
+  <circle class="dot" cx="518" cy="116" r="8"/>
+  <circle class="dot2" cx="540" cy="116" r="8"/>
+  <circle class="dot3" cx="562" cy="116" r="8"/>
+  <rect class="card" x="500" y="146" width="102" height="40"/>
+  <rect class="bar" x="510" y="158" width="80" height="8" rx="3"/>
+  <rect class="bar" x="510" y="172" width="56" height="8" rx="3"/>
+  <rect class="gold" x="500" y="198" width="102" height="20" rx="6"/>
+
+  <!-- 连线 -->
+  <path class="arrow" d="M 178 96 C 214 96, 214 96, 250 96"/>
+  <path class="arrow2" d="M 178 259 C 214 259, 214 259, 250 259"/>
+  <path class="arrow2" d="M 418 132 C 452 132, 452 116, 486 116"/>
+  <path class="arrow" d="M 418 96 C 452 96, 452 67, 486 67"/>
+  <path class="arrow2" d="M 103 230 C 130 240, 190 240, 250 244"/>
+
+  <!-- 底部三粒（归档/回执流转示意） -->
+  <circle class="dot" cx="150" cy="286" r="7"/>
+  <circle class="dot2" cx="320" cy="286" r="7"/>
+  <circle class="dot3" cx="490" cy="286" r="7"/>
+  <rect class="bar" x="164" y="282" width="120" height="8" rx="3"/>
+  <rect class="bar" x="334" y="282" width="120" height="8" rx="3"/>
+</svg>
