@@ -18,6 +18,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { randomUUID, createHash } from 'node:crypto'
+import { execSync } from 'node:child_process'
 // FP-06b 面板数据桥（Host 侧独立模块）：可选注入 connection 注册 /api 只读数据＋编辑路由，缺失静默降级
 import { registerPanelServer } from './panel-server.js'
 
@@ -100,6 +101,16 @@ function 归档候选判定(板全文, 豁免串 = ['挂账', '待裁', '冻结'
   return 候选
 }
 
+// 批23（23号·F5）：板预警预算——写后 6900+ 且未超闸且板内无预警行→板尾追加黄字预警行（并入字节重算·加行后仍<板闸才带行写）
+function 板预警预算(内容, 板闸) {
+  const 字节 = Buffer.byteLength(内容, 'utf8')
+  if (字节 >= 6900 && 字节 < 板闸 && !内容.includes('≥7000 黄字预警')) {
+    const 候选行 = 内容 + '\n【板水位】' + 字节 + ' B/' + 板闸 + '（≥7000 黄字预警·临近上限·请总指挥滚行归档）'
+    if (Buffer.byteLength(候选行, 'utf8') < 板闸) return { 内容: 候选行, 字节: Buffer.byteLength(候选行, 'utf8') }
+  }
+  return { 内容, 字节 }
+}
+
 // P2-3 真自动归档（两阶段提交·缺陷5修复）：①内存算滚后板＋片内容不动盘；②滚后≥板闸→零落盘返{提交:false}（调用方影子拒写）；
 // ③滚后<板闸→写片N.md.tmp（fsync）返{提交:true,片tmp,片正式,归档后}，板写成功由调用方改名片正式；④幂等：已在归档片的同单号同回执块跳过。
 function 真自动归档(板全文, 候选, 板路径) {
@@ -134,7 +145,7 @@ function 真自动归档(板全文, 候选, 板路径) {
     const 片tmp = 片正式 + '.tmp'
     fs.writeFileSync(片tmp, 移出.join('\n\n') + '\n', 'utf8')
     try { const fd = fs.openSync(片tmp, 'r'); try { fs.fsyncSync(fd) } finally { fs.closeSync(fd) } } catch { /* fsync 失败仍继续（rename 前已 flush） */ }
-    return { 提交: true, 片tmp, 片正式, 归档后: 净, 移出: 移出.length, 已归档片们 }
+    return { 提交: true, 片tmp, 片正式, 归档后: 净, 移出: 移出.length, 移出块: 移出, 已归档片们 }
   } catch { return null }
 }
 
@@ -221,19 +232,36 @@ function writeText(file, content, base, append) {
   let 片tmp = null, 片正式 = null, 滚后仍超 = false, 幂等超闸片名 = null
   const 板路径 = 板路径取()
   if (板路径 !== null && path.resolve(file) === 板路径 && typeof content === 'string') {
-    const 写后 = Buffer.byteLength(content, 'utf8')
+    // 批23（23号·F5）：先滚后写原子序＋7000 黄字预警——写前先做预警预算（6900+ 加预警行），写后超闸必先真滚（不再依赖 autoArchiveMode 开关）
+    const 预算 = 板预警预算(content, 板闸字节())
+    content = 预算.内容
+    const 写后 = 预算.字节
     const 板闸 = 板闸字节()
     // 批2缺陷1修复：已归档 声明上移至 8000 分支前——原在分支内，5000-8000 告警分支（下方 !已归档 判定）引用时报已归档 is not defined；已上移函数级（声明见上方板告警字节之后）
     if (写后 >= 板闸) {
-      const 候选 = 归档候选判定(content)
-      if (配置桥().autoArchiveMode === 'auto' && 候选.length > 0) {
-        const 归 = 真自动归档(content, 候选, 板路径)
+      // 批23（23号·F5）先滚后写原子序：候选判定以「写前板」为基（调用方传 base 用 base·否则写前读盘·读不到退 content）——
+      // 本次新增/状态翻转的块不在写前板里→不被滚；被滚块从新板同串移除；净后仍超闸才影子拒写。
+      const 判基 = (typeof base === 'string' && base !== ABSENT) ? base : (() => { try { return fs.readFileSync(file, 'utf8') } catch { return content } })()
+      const 候选 = 归档候选判定(判基)
+      if (候选.length > 0) {
+        const 归 = 真自动归档(判基, 候选, 板路径)
         if (归 && 归.提交) {
           片tmp = 归.片tmp; 片正式 = 归.片正式
-          const 重算 = Buffer.byteLength(归.归档后, 'utf8')
+          // 批23（23号·F5）：从新板(content)移除被滚块（判基滚出的块·新板同串者也移除）→补指针＋预警预算→净后仍超闸则影子拒
+          let 净2 = content
+          for (const 块 of (归.移出块 || [])) { const i2 = 净2.indexOf(块); if (i2 >= 0) 净2 = (净2.slice(0, i2).replace(/\n{2,}$/, '\n') + 净2.slice(i2 + 块.length).replace(/^\n+/, '')).replace(/^\n+/, '') }
+          const 指针 = '\n【补】指针：板满滚行·' + (归.移出块 || []).length + ' 块已归档→' + path.basename(片正式) + '（被滚回执/通知见片内）'
+          if (Buffer.byteLength(净2, 'utf8') + Buffer.byteLength(指针, 'utf8') < 板闸) 净2 += 指针
+          const 预2 = 板预警预算(净2, 板闸)
+          const 重算 = 预2.字节
           try { audit桥?.('板容量真自动归档', '板 ' + 写后 + '→' + 重算 + ' 字节（片tmp 已落·待板写成功改名片）') } catch { /* 审计失败不影响写板 */ }
           if (归.已归档片们 && 归.已归档片们.length) { try { audit桥?.('板容量真自动归档', '部分候选已在片' + 归.已归档片们.join('、') + '·未重复归档') } catch { /* 审计失败不影响写板 */ } }
-          content = 归.归档后; 已归档 = true; if (重算 >= 5000) 板告警字节 = 重算
+          if (预2.字节 < 板闸) {
+            content = 预2.内容; 已归档 = true; if (重算 >= 5000) 板告警字节 = 重算
+          } else {
+            滚后仍超 = true
+            try { audit桥?.('板容量真自动归档', '滚后（含本次增量）仍超闸 ' + 预2.字节 + ' ≥ ' + 板闸 + '·零落盘·转影子拒') } catch { /* 审计失败不影响写板 */ }
+          }
         } else if (归 && 归.幂等) {
           const 片名 = 归.已归档片们.join('、')
           const 净算 = Buffer.byteLength(归.净, 'utf8')
@@ -466,7 +494,7 @@ export function restoreGroup(代目录, 目标root, opts = {}) {
 export function apply(ctx, config = {}) {
   // 批10 冷生效读取点清单（判据20settings优先级落点）：下列配置全部 apply 启动时读一次（冷）；运行期不改不热重载——
   //   pondRoot/teamsDir/activeTeam/scanDelaySeconds/scanIntervalMinutes/scanCooldownMinutes/scanGraceMinutes/scanRepostLimit/autoArchiveMode/boardLimitBytes。
-  //   切团＝写 状态/当前团.json（当前团取() 优先读该件·兜底 config.activeTeam）＋invalidateTeamCache＝显式重载（冷生效·不自动热）。
+  //   切团＝写 teamsDir/当前团.json（批19 指针迁注册区）；当前团取() 优先读该件·兜底 config.activeTeam（批19 双位：新位优先→老位兜底→config）＋invalidateTeamCache＝显式重载（冷生效·不自动热）。
   // 路径兜底：配置缺失时兜底到通用默认目录/团队（os.homedir 自动适配用户名）；自定义团可在用户 profile 加 fish-pond config override
   // P0-4 批12：默认 config 清空（发布形态不写测试机路径）；未配 config 即默认池（G7 无团写拒＋引导建团）。
   const pondRoot = config.pondRoot || ''
@@ -491,6 +519,7 @@ export function apply(ctx, config = {}) {
   let teamCacheAt = 0
 
   // P2-2：向 writeText 层板容量闸提供任务板路径（模块顶层闸口→函数内 loadTeam 的桥）。安全失败返回 null＝容量闸静默跳过。
+  // 批22（10号·0.8.6 分叉收口）：板路径分叉（存量团档 taskBoardPath 错指插件板内副本·07号档案团样例）已由存量板路修正脚本收口——本取板点只读当前团团档 taskBoardPath，校验/修正行为见判据核16。
   板路径取 = () => { try { const t = loadTeam(); return t && !t.error && typeof t.taskBoardPath === 'string' ? path.resolve(t.taskBoardPath) : null } catch { return null } }
   // P2-3：向 writeText 层板闸提供插件配置（autoArchiveMode/boardLimitBytes 两键）。安全失败返回空对象＝取默认值。
   // 批2收尾项2：配置逐键合并默认——局部 override 安全（profile 只写部分键时缺省键由插件默认补齐；cordis 层 config 整体替换语义不变）。
@@ -503,13 +532,84 @@ export function apply(ctx, config = {}) {
     teamCacheAt = 0
   }
 
-  // 批10 冷生效：当前团＝状态/当前团.json 优先，无件兜底 config.activeTeam（切团工具写该件后显式重载）。
-  function 当前团件() { return path.join(pondRoot, '状态', '当前团.json') }
-  function 当前团取() { try { const v = JSON.parse(fs.readFileSync(当前团件(), 'utf8')); if (v && typeof v.activeTeam === 'string' && v.activeTeam.trim()) return v.activeTeam.trim() } catch { /* 无件/坏件→兜底 */ } return activeTeam }
-  function 团根取() { return path.resolve(pondRoot) }
-  // 批10 写闸薄封装：真函数在模块级（判据双侧直测）·此处闭包注入团根与团队装载。
-  function 墙内校验(file) { return 墙内校验真(file, 团根取()) }
+  // 批19（27v2 三.1）：当前团指针件迁注册区 teamsDir/当前团.json（写只写新位）；读双位兜底＝新位优先→老位(pondRoot/状态/当前团.json 零迁移)→config.activeTeam。
+  function 当前团件() { return teamsDir ? path.join(teamsDir, '当前团.json') : '' }
+  function 当前团老件() { return pondRoot ? path.join(pondRoot, '状态', '当前团.json') : '' }
+  function 当前团取() {
+    const 新件 = 当前团件()
+    if (新件) { try { const v = JSON.parse(fs.readFileSync(新件, 'utf8')); if (v && typeof v.activeTeam === 'string' && v.activeTeam.trim()) return v.activeTeam.trim() } catch { /* 无新位件→读老位 */ } }
+    const 老件 = 当前团老件()
+    if (老件) { try { const v = JSON.parse(fs.readFileSync(老件, 'utf8')); if (v && typeof v.activeTeam === 'string' && v.activeTeam.trim()) return v.activeTeam.trim() } catch { /* 老位也无→兜底 */ } }
+    return activeTeam
+  }
+  // 批19（27v2 三.1/三.2 三层基准）：团根＝当前团档 teamRoot 判空（trim）回退全局 pondRoot——老团无字段零迁移；经 loadTeam 自动入缓存。
+  function 团根取() { try { const t = loadTeam(); if (t && !t.error) { const r = String(t.teamRoot || '').trim(); if (r) return path.resolve(r) } } catch { /* 团档不可得→回退 */ } return path.resolve(pondRoot) }
+  // 批20（29号·项3）：跨团审计写入闸——枚举 teamsDir 下全部已建团档的 teamRoot（非空才收），绝 落在「任一已建团团根内白名单目录」即过闸。
+  // 用途＝切团「切入审计」须写目标团根（当前团根判定盖不到）；无 teamRoot 团根即全局根（pondRoot·已在当前团根分支覆盖）不入集。
+  // 缓存10秒与 loadTeam 同频；只读团档无副作用。
+  let 团根集缓存 = null
+  let 团根集缓存刻 = 0
+  function 团根集() {
+    const now = Date.now()
+    if (团根集缓存 && now - 团根集缓存刻 < 10000) return 团根集缓存
+    const 集 = []
+    if (teamsDir) {
+      try {
+        for (const f of fs.readdirSync(teamsDir)) {
+          if (!f.endsWith('.json') || f === '当前团.json') continue
+          try {
+            const t = JSON.parse(fs.readFileSync(path.join(teamsDir, f), 'utf8'))
+            if (t && typeof t.teamRoot === 'string' && t.teamRoot.trim()) 集.push(path.resolve(t.teamRoot))
+          } catch { /* 跳过不可读团档 */ }
+        }
+      } catch { /* teamsDir 不可读→空集 */ }
+    }
+    团根集缓存 = 集
+    团根集缓存刻 = now
+    return 集
+  }
+  // 批19（27v2 三.3）：墙内校验双层闸——注册位（teamsDir 下团队 JSON 与当前团指针件）＋数据位（团根内白名单目录＋团档明示路径）。
+  const 白名单目录 = ['任务板', '会议室', '会议', '状态', '归档', '备份', '自检', '导出']
+  function 墙内校验(file) {
+    const 绝 = path.resolve(String(file))
+    if (teamsDir && 墙内校验真(绝, teamsDir)) {
+      const rel = path.relative(path.resolve(teamsDir), 绝)
+      if (rel === '当前团.json' || (rel.endsWith('.json') && !rel.includes(path.sep))) return true
+    }
+    const 根 = 团根取()
+    if (墙内校验真(绝, 根)) {
+      const rel = path.relative(根, 绝)
+      if (白名单目录.includes(rel.split(path.sep)[0])) return true
+    }
+    // 批20（29号·项3）：跨团根判定只放行「状态」目录（切入审计落目标团根用）；板/会议等读路径仍只认当前团（跨团板读照旧拒）。
+    // 批21（09号·P1-003 甲兜底）：根集并入全局根 pondRoot——切「无 teamRoot 历史团」时目标根回退全局根，当前团根分支盖不到（指针未写仍判旧团）、团根集又不含无根团，致切入审计被拒（fail-closed）；并入后仍仅「状态」目录放行。
+    for (const 他根 of 团根集().concat([path.resolve(pondRoot)])) {
+      if (他根 === 根) continue
+      if (墙内校验真(绝, 他根)) {
+        const rel = path.relative(他根, 绝)
+        if (rel.split(path.sep)[0] === '状态') return true
+      }
+    }
+    if (!墙内校验真(绝, 根)) return false
+    const t = loadTeam()
+    if (t && !t.error) {
+      if (typeof t.taskBoardPath === 'string' && t.taskBoardPath.trim() && 绝 === path.resolve(t.taskBoardPath)) return true
+      if (typeof t.meetingsDir === 'string' && t.meetingsDir.trim() && 墙内校验真(绝, t.meetingsDir)) return true
+    }
+    return false
+  }
   function 默认池拦截() { return 默认池拦截真(loadTeam()) }
+  // 批20（29号·项1）：统一板读闸——当前团板读一律走此函数（loadTeam→墙内校验→readText），跨团/墙外路径统一拒读话术（含路径＋下一步）。
+  // 返回 {error} 或 {文本}；调用点拿到 error 必须立即返回/走拒读分支（不静默吞）。
+  function 板读(目标板路径) {
+    const team = loadTeam()
+    if (team?.error) return { error: team.error }
+    const 绝 = path.resolve(String(目标板路径 || team.taskBoardPath))
+    if (!墙内校验(绝)) {
+      return { error: '🐟 板读被拒（跨团/墙外路径）：' + 绝 + '\n下一步：报总指挥核对团队配置（taskBoardPath／teamRoot 归属），或切回本团。' }
+    }
+    return { 文本: readText(绝) }
+  }
   function loadTeam() {
     const now = Date.now()
     if (teamCache && now - teamCacheAt < 10000) return teamCache
@@ -565,11 +665,17 @@ export function apply(ctx, config = {}) {
   }
 
   // ④ 多团队：列出配置目录里全部团队名（报到口令带团名识别用；读不到目录时兜底只有活跃团）
+  // 批23（20号·F1）：团队名白名单判定——剥后缀后须非保留名（当前团.json＝指针件非团档）、无路径分隔符、非隐藏件。
+  function isTeamName(名) {
+    if (typeof 名 !== 'string' || !名 || 名.startsWith('.')) return false
+    if (/[\\/]/.test(名)) return false
+    return 名 !== '当前团'
+  }
   function allTeamNames() {
     try {
-      return fs.readdirSync(teamsDir).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5))
+      return fs.readdirSync(teamsDir).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)).filter(isTeamName)
     } catch {
-      return [activeTeam]
+      return [activeTeam].filter(isTeamName)
     }
   }
 
@@ -580,7 +686,7 @@ export function apply(ctx, config = {}) {
   //   路由（甲路）仍按 isUniqueWindowTarget 区分公共名/唯一名，与落盘键解耦（resolveName 按名字寻址不依赖键）。
   // ④ 换团语义：改 activeTeam＋重启→新团重新报到，旧团身份不迁移（各团身份文件天然隔离）
   function identityFile() {
-    return path.join(pondRoot, '状态', 当前团取(), '窗口身份.json')
+    return path.join(团根取(), '状态', 当前团取(), '窗口身份.json')
   }
 
   function loadIdentities() {
@@ -698,7 +804,7 @@ export function apply(ctx, config = {}) {
     const selfWk = windowKey(selfAgent)
     for (const [agent, rec] of installed.entries()) {
       if (agent === selfAgent) continue
-      const team0 = loadTeam(); const 板文0 = team0 && !team0.error ? (readText(team0.taskBoardPath) || '') : '';
+      const team0 = loadTeam(); const 板文0 = team0 && !team0.error ? (((板读(team0.taskBoardPath) || {}).文本) || '') : '';
       const 忙窗 = !!rec.state.identity?.name && 板文0.split('### 📋').slice(1).some(bl => new RegExp('^- 认领人：' + escapeRegExp(rec.state.identity?.name ?? '') + '$', 'm').test(bl) && (bl.match(/^- 状态：(.*)$/m)?.[1] ?? '').trim().startsWith('⏳ 进行中')); // 锚241 T2 认领人字段口径保留＋批318观察1：改整行精确＋首个状态行整句未闭环＋去split首段（防旧批打回文本与跨段污染·块级includes作废）
       const recWk = windowKey(agent)
       const memId = rec.state.identity?.memberId ?? (recWk ? loadIdentities()[recWk]?.memberId : null)
@@ -794,11 +900,29 @@ export function apply(ctx, config = {}) {
     } catch { /* teamsDir 读不动＝按非跨团处理 */ }
     return { 跨团: 名单.length > 0, 名单 }
   }
+  // 批22（10号·0.8.6 删除团）：删团判——身份 memberId 落在删团台账「成员：」段＝其团已被删除→话术「你的团已被删除·请重新报到」。
+  // 批23（21号·F3）：签名扩窗键——未报到窗无身份时按「窗键：」段（header.id）判；台账行「窗键：」段由删团工具删状态目录前先取落盘。
+  // 触发路＝按删团台账逐行查；只读台账·零写入零副作用。
+  function 删团判(身份, 窗键) {
+    if ((!身份 || typeof 身份.memberId !== 'string' || !身份.memberId) && !窗键) return false
+    try {
+      const 台账 = path.join(teamsDir, '删团台账.md')
+      if (!fs.existsSync(台账)) return false
+      const lines = fs.readFileSync(台账, 'utf8').split('\n')
+      for (const line of lines) {
+        const m = line.match(/成员：([^\n｜]*)/)
+        if (身份 && m && m[1].split(',').map(s => s.trim()).filter(Boolean).includes(身份.memberId)) return true
+        const k = line.match(/窗键：([^\n]*)$/)
+        if (窗键 && k && k[1].split(',').map(s => s.trim()).filter(Boolean).includes(窗键)) return true
+      }
+    } catch { /* 台账读不动＝按未删团处理（不误伤） */ }
+    return false
+  }
 
   // ---- 审计日志（① 用户级操作留痕：重置身份/编辑身份卡/删成员/删工单） ----
   // 追加式，只增不改（指审计记录行；头部注明属元信息·旧文件一次性迁移补注明·见 audit）；审计失败不阻断主操作，但返回警告话术（不假装成功）
   function auditFile() {
-    return path.join(pondRoot, '状态', 当前团取(), '审计日志.md')
+    return path.join(团根取(), '状态', 当前团取(), '审计日志.md')
   }
 
   let 留痕深度 = 0 // 令K1a-1：防自检递归（自检内留痕不再重跑）
@@ -813,15 +937,16 @@ function 记通道故障(点, 原因) {
   留痕深度--
 }
 
-function audit(action, detail, 团) {
-    const file = 团 ? path.join(pondRoot, '状态', 团, '审计日志.md') : auditFile()
+function audit(action, detail, 团, 根) {
+    // 批20（29号·项3）：第四参 根 供跨团审计落目标团根（切团切入审计·目标团 teamRoot 非空传之）；缺省＝团根取()（现行为不变·零回归）
+    const file = 团 ? path.join(根 || 团根取(), '状态', 团, '审计日志.md') : auditFile()
     const line = '- ' + stamp().full + ' ｜ ' + action + ' ｜ ' + detail
     const raw = readText(file)
     // F 报到审计（投票⑤乙 3:0·板 L1610/L1632/L1686）：标题注明「本日志不是身份来源·绝不用于恢复」——
     //   身份恢复只读 窗口身份.json（loadIdentities），审计日志.md 从不被读回认身份（写审计无劫持向量·FP-11 功能语义照旧）。
     const NOTICE = '（⚠️ 本日志不是身份来源·绝不用于恢复身份；身份恢复只读 窗口身份.json，身份按窗口会话编号落盘（键唯一·独立窗免报到），header.id 缺失不落盘重启须重新报到）'
     if (raw === null || raw === '') {
-      const head = '# 🐟 鱼塘审计日志 · ' + activeTeam + '\n\n（追加式，只增不改；报到／重置身份／编辑身份卡／删成员／删工单等操作都记在这里）\n' + NOTICE + '\n'
+      const head = '# 🐟 鱼塘审计日志 · ' + (团 || 当前团取()) + '\n\n（追加式，只增不改；报到／重置身份／编辑身份卡／删成员／删工单等操作都记在这里）\n' + NOTICE + '\n'
       writeText(file, head + line + '\n', ABSENT)
       return
     } else if (!raw.includes('本日志不是身份来源')) {
@@ -912,15 +1037,18 @@ function audit(action, detail, 团) {
   // 缺失（纯命令行/沙盒旧 mock）静默回退现行为——两谓词恒 false/空集·七处过滤自然不生效·736 零适配。
   // L25 硬 inject 不动；注入失败 try/catch 兜底，绝不阻断插件主体。archiveAware 标志经 api 桥暴露给面板（注入可见化）。
   let archiveAware = false
+  // 批23（23号·F6）：回退态显式化——未注入/注入失败不静默，回退话术经 api 桥透出（面板状态行＋自检锚同串）
+  let 归档回退 = '归档感知回退：本机未注入 workspaceRegistry·以回退态运行'
   let archivedSet = () => null
   try {
     ctx.inject(['workspaceRegistry'], (scope) => {
       const reg = scope.workspaceRegistry
       archivedSet = () => { try { return reg?.archivedSessionIds ?? null } catch { return null } }
       archiveAware = true
+      归档回退 = ''
       console.log('[fish-pond] 归档判定已启用（workspaceRegistry 就绪·归档窗派单/开会/复审自动跳过）')
     })
-  } catch { /* workspaceRegistry 不可用：静默回退·归档判定不启用 */ }
+  } catch { /* workspaceRegistry 不可用：回退态运行（归档判定不启用·回退话术已置） */ }
 
   // 归档集成员判定（兼容数组 includes / Set has·全程防御·id 缺失一律 false）
   function archivedHas(archived, id) {
@@ -1181,18 +1309,25 @@ function audit(action, detail, 团) {
   function independentCandidates(callerAgent) {
     const out = []
     let order = 0
+    // 批20（29号·项4·R7）：当前团成员过滤——独立窗候选只收当前团成员表内身份（memberId 匹配；旧记录无 memberId 按 name 回退）。
+    // 防串团误投：切团后他团已报到独立窗（同实例·targetName 恒为 lead）不再被开会/复审/终态广播命中。
+    const team = loadTeam()
+    const 成员集 = new Set(Array.isArray(team?.members) ? team.members.map(m => m?.memberId).filter(Boolean) : [])
+    const 名集 = new Set(Array.isArray(team?.members) ? team.members.map(m => m?.name).filter(Boolean) : [])
     for (const [agentId, record] of installed.entries()) {
       order++
       if (!record?.state) continue
       if (record.state.membership?.role !== 'lead') continue                        // 只收公共名独立窗
       if (isUniqueWindowTarget(record.state.targetName, record.state.membership)) continue // 唯一名窗走官方
       if (!record.state.identity) continue                                          // 没报到的不算候选
+      const id = record.state.identity
+      if (!(id.memberId && 成员集.has(id.memberId)) && !(!id.memberId && id.name && 名集.has(id.name))) continue // 批20·项4：非当前团成员不收（防串团误投）
       if (isAgentArchived(agentId)) continue                                        // 归档＝退出团
       if (callerAgent && agentId === callerAgent) continue                          // 开会不需要通知自己
       out.push({
         agent: agentId,                                                             // ★installed 的 key 就是句柄本身（勿再包一层）
-        name: record.state.identity.name,
-        memberId: record.state.identity.memberId ?? null,
+        name: id.name,
+        memberId: id.memberId ?? null,
         targetName: record.state.targetName,
         order
       })
@@ -1311,8 +1446,9 @@ function audit(action, detail, 团) {
     const times = n > 0 ? '第' + n + '次·' : ''
     const line = '- 回执通知：' + (ok ? '✅ ' : '⚠️ ') + at + '（' + times +
       (ok ? '已投递总指挥（对方可能排队约30秒）·请读板验收' : autoScanRetry('未送达·下轮扫板自动补投', '未送达·自动扫板已关闭，需人工扫板补投')) + (triggerLabel ? '·' + triggerLabel : '') + '）'
-    const latest = readText(team.taskBoardPath)
-    if (latest === null || !findOrderBlock(latest, workOrderId)) return
+    const r1385 = 板读(team.taskBoardPath)
+    if (r1385.error || r1385.文本 === null || !findOrderBlock(r1385.文本, workOrderId)) return
+    const latest = r1385.文本
     const u = updateOrder(latest, workOrderId, block => {
       // ②（FP-26）追加渲染：新回执通知行追加在旧通知行之后（旧行保留不覆盖），限 5 条、超 5 删最旧。
       // 首行锚紧跟「- 回执：」不变（旧行保留＝第一条通知行仍紧贴回执行，v0.3.0 组1④-10/11 锚定断言零影响）。
@@ -1592,8 +1728,9 @@ function audit(action, detail, 团) {
   // ⑥c 派单通知行落板（additive）：锚点优先「- 派单时间：」行后（新单必有），旧单退「- 状态：」行后；
   // 绝不用块尾追加——末块会吞后续二级段落（findOrderBlock 块尾只认 '### ' 的已知缺陷）。
   function markDispatchNotifyLine(team, workOrderId, line) {
-    const raw = readText(team.taskBoardPath)
-    if (raw === null) return false
+    const r1666 = 板读(team.taskBoardPath)
+    if (r1666.error || r1666.文本 === null) return false
+    const raw = r1666.文本
     if (!findOrderBlock(raw, workOrderId)) return false
     const updated = updateOrder(raw, workOrderId, block => {
       if (/^- 派单通知：/m.test(block)) return block.replace(/^- 派单通知：.*$/m, () => line)
@@ -1614,7 +1751,7 @@ function audit(action, detail, 团) {
   // 二期扩展点：认领超时释放可复用本扫板架构（遍历块时加「认领时间超过阈值→释放」分支即可），本期不做（用户拍板 YS-81）。
 
   function scanStateFile() {
-    return path.join(pondRoot, '状态', activeTeam, '扫板状态.json')
+    return path.join(团根取(), '状态', 当前团取(), '扫板状态.json')
   }
 
   function loadScanState() {
@@ -1735,7 +1872,7 @@ function audit(action, detail, 团) {
   function taskBoardPathOf(team) {
     return team?.taskBoardPath || path.join(pondRoot, '任务板.md')
   }
-  function backupRoot() { return path.join(pondRoot, '备份', activeTeam) }
+  function backupRoot() { return path.join(团根取(), '备份', 当前团取()) }
   function backupFingerprint(abs) {
     const b = fs.readFileSync(abs)
     let wc = 0
@@ -1760,7 +1897,7 @@ function audit(action, detail, 团) {
     add(taskBoardPathOf(team), '任务板.md')
     addDir(teamsDir, '团队配置', '.json')
     addDir(meetingsDirOf(team), '会议', '.md')
-    for (const n of ['扫板状态.json', '审计日志.md', '窗口身份.json']) add(path.join(pondRoot, '状态', activeTeam, n), '状态/' + activeTeam + '/' + n)
+    for (const n of ['扫板状态.json', '审计日志.md', '窗口身份.json']) add(path.join(团根取(), '状态', 当前团取(), n), '状态/' + 当前团取() + '/' + n)
     return out
   }
   function backupPointerCheck(dir, 件) {
@@ -1842,7 +1979,7 @@ function audit(action, detail, 团) {
         if (backupFingerprint(源).md5 !== backupFingerprint(靶).md5) { try { fs.copyFileSync(源, 靶); 恢复.push(指.相对路径) } catch { /* 恢复失败不阻断 */ } }
       }
       }
-      if (恢复.length) auditSafe('备份指针不一致', '团：' + activeTeam + ' ｜ 代：' + path.basename(dir) + ' ｜ 已以备份件为源恢复会议室原位·已重写（已恢复）：' + 恢复.join('、'))
+      if (恢复.length) auditSafe('备份指针不一致', '团：' + 当前团取() + ' ｜ 代：' + path.basename(dir) + ' ｜ 已以备份件为源恢复会议室原位·已重写（已恢复）：' + 恢复.join('、'))
       // 件10②c：代数只计有效代（须含备份清单.json）；本次代清单写在下方尚未落盘，故显式计入，防漏计本次代
       const 本代名 = path.basename(dir)
       const 代 = fs.readdirSync(root).filter(n => { try { return fs.statSync(path.join(root, n)).isDirectory() && (n === 本代名 || fs.existsSync(path.join(root, n, '备份清单.json'))) } catch { return false } }).sort()
@@ -1862,12 +1999,12 @@ function audit(action, detail, 团) {
       }
       let 镜像 = null
       if (backupMirrorDir) {
-        try { backupCopyDir(dir, path.join(backupMirrorDir, activeTeam, path.basename(dir))); 镜像 = backupMirrorDir } catch (e) {
+        try { backupCopyDir(dir, path.join(backupMirrorDir, 当前团取(), path.basename(dir))); 镜像 = backupMirrorDir } catch (e) {
           console.error('[fish-pond] 组备份第二位置写入失败（主位置仍在）：' + (e?.message ?? String(e)))
         }
       }
       const 清单 = {
-        时刻: stamp().full, 原因: reason, 团: activeTeam, 件数: 件.length, 件,
+        时刻: stamp().full, 原因: reason, 团: 当前团取(), 件数: 件.length, 件,
         位置: {
           主位置: root, 第二位置: 镜像,
           明说: 镜像
@@ -1880,10 +2017,10 @@ function audit(action, detail, 团) {
         缺件说明: '总纲所列人工协作板与索引当前源码无此件（索引状态待二期13.4），落地后纳入一致性组。'
       }
       writeText(path.join(dir, '备份清单.json'), JSON.stringify(清单, null, 2))
-      if (超出.length) auditSafe('备份代数超出', '团：' + activeTeam + ' ｜ 现有' + (代.length - 移入.length) + '代／上限' + BACKUP_KEEP + ' ｜ 超出：' + 超出.join('、') + ' ｜ 处置：' + (移入.length ? '已移入备份历史（不删）' : '移入失败·候用户确认清理（插件不自动删真实数据）'))
-      if (核对.不一致.length) auditSafe('备份完整性待核对', '团：' + activeTeam + ' ｜ 代：' + path.basename(dir) + ' ｜ 不一致：' + 核对.不一致.join('、') + ' ｜ 已重备一次仍不一致，标待核对候人工核')
-      if (核对.指针核数 === 0) auditSafe('备份指针未核到', '团：' + activeTeam + ' ｜ 代：' + path.basename(dir) + ' ｜ 板内未提取到任何会议指针，本次未核指针一致性（不是全一致·无指针·非缺陷）')
-      if (核对.悬空指针.length) auditSafe('备份指针悬空', '团：' + activeTeam + ' ｜ 代：' + path.basename(dir) + ' ｜ 悬空' + 核对.悬空指针.length + '条：' + 核对.悬空指针.join('、') + ' ｜ 已核出但目标件不存在，标待核对候人工核')
+      if (超出.length) auditSafe('备份代数超出', '团：' + 当前团取() + ' ｜ 现有' + (代.length - 移入.length) + '代／上限' + BACKUP_KEEP + ' ｜ 超出：' + 超出.join('、') + ' ｜ 处置：' + (移入.length ? '已移入备份历史（不删）' : '移入失败·候用户确认清理（插件不自动删真实数据）'))
+      if (核对.不一致.length) auditSafe('备份完整性待核对', '团：' + 当前团取() + ' ｜ 代：' + path.basename(dir) + ' ｜ 不一致：' + 核对.不一致.join('、') + ' ｜ 已重备一次仍不一致，标待核对候人工核')
+      if (核对.指针核数 === 0) auditSafe('备份指针未核到', '团：' + 当前团取() + ' ｜ 代：' + path.basename(dir) + ' ｜ 板内未提取到任何会议指针，本次未核指针一致性（不是全一致·无指针·非缺陷）')
+      if (核对.悬空指针.length) auditSafe('备份指针悬空', '团：' + 当前团取() + ' ｜ 代：' + path.basename(dir) + ' ｜ 悬空' + 核对.悬空指针.length + '条：' + 核对.悬空指针.join('、') + ' ｜ 已核出但目标件不存在，标待核对候人工核')
       return 清单
     } catch (e) {
       let 审计警 = ''
@@ -1896,7 +2033,7 @@ function audit(action, detail, 团) {
   // 四态：正常／警告／故障／未知。检查自身抛错＝故障（绝不把「检查没跑成」当「检查通过」）；
   // 无法确证的外部事实（桌面程序版本）与未实现功能（索引状态·二期13.4）＝未知，单列不掩盖。
   // 报告落独立「自检」域：备份域本身故障时仍须产出报告，否则故障就显示不出来了。
-  const selfCheckFile = () => path.join(pondRoot, '自检', activeTeam, '自检报告.json')
+  const selfCheckFile = () => path.join(团根取(), '自检', 当前团取(), '自检报告.json')
   function readSelfCheckReport() {
     try { return JSON.parse(readText(selfCheckFile()) ?? 'null') } catch { return null }
   }
@@ -1931,12 +2068,14 @@ function audit(action, detail, 团) {
     查(0, '桌面程序版本', () => 不确('插件读不到桌面程序自身版本号（宿主未向插件暴露该事实）', '请用户在桌面程序「关于」里核对版本；插件不猜宿主版本，也不拿插件版本冒充桌面程序版本。'))
     权限(pondRoot, '鱼塘根目录读写权限')
     权限(teamsDir, '团队配置目录读写权限')
-    权限(path.join(pondRoot, '状态', activeTeam), '状态目录读写权限')
+    权限(path.join(团根取(), '状态', 当前团取()), '状态目录读写权限')
     // ②任务板／配置／尺子
     查(1, '任务板可读', () => {
       const team = loadTeam()
       const p = taskBoardPathOf(team)
-      if (readText(p) === null) return 坏('任务板读不到：' + p, '先确认团队配置 taskBoardPath 指向的板文件在不在；板丢了用备份副本人工核对后再还原，不要直接覆盖现有文件。')
+      const r2010 = 板读(p)
+      if (r2010.error) return 坏('任务板读被拒：' + p + '｜' + r2010.error, '跨团/墙外路径统一拒读；请总指挥核对团队配置（taskBoardPath／teamRoot 归属），或切回本团。')
+      if (r2010.文本 === null) return 坏('任务板读不到：' + p, '先确认团队配置 taskBoardPath 指向的板文件在不在；板丢了用备份副本人工核对后再还原，不要直接覆盖现有文件。')
       return 好('任务板可读：' + p)
     })
     查(1, '任务板可写', () => {
@@ -2022,7 +2161,7 @@ function audit(action, detail, 团) {
     查(3, '写入残留临时件', () => {
       // 批666：按已知写入目录集扫（非全盘递归）——治「只扫顶层」盲区：临时件落在文件所在目录，导出目等属子目录。
       const t清 = loadTeam()
-      const 目集 = [pondRoot, path.join(pondRoot, '状态', activeTeam), path.join(pondRoot, '导出', activeTeam), path.join(pondRoot, '自检', activeTeam), backupRoot()]
+      const 目集 = [团根取(), path.join(团根取(), '状态', 当前团取()), path.join(团根取(), '导出', 当前团取()), path.join(团根取(), '自检', 当前团取()), backupRoot()]
       if (t清 && !t清.error) {
         if (t清.taskBoardPath) 目集.push(path.dirname(path.resolve(t清.taskBoardPath)))
         目集.push(path.resolve(meetingsDirOf(t清)))
@@ -2061,7 +2200,7 @@ function audit(action, detail, 团) {
     const 数 = 态 => 全部.filter(x => x.态 === 态).length
     const 结论 = 数('故障') ? '故障' : 数('警告') ? '警告' : '正常'
     return {
-      时刻: stamp().full, 触发: trigger, 团: activeTeam, 结论,
+      时刻: stamp().full, 触发: trigger, 团: 当前团取(), 结论,
       项数: 全部.length, 故障数: 数('故障'), 警告数: 数('警告'), 未知数: 数('未知'), 组,
       人话: 结论 === '故障'
         ? '自检有故障：有项没通过。要修——请按各项建议处理后再用鱼塘。'
@@ -2075,7 +2214,7 @@ function audit(action, detail, 团) {
     // 件6c：重入守卫。损坏路 loadScanState 调 selfCheck，而自检内层查(2)又调 loadScanState⇒闭环递归至栈溢出被吞，
     // 真实自检结论被污染成「自检自身没跑成」。守卫在入口拦全部嵌套触发（非只堵查2那一条已知路径）。
     // ★跳过时直接返回不落盘，否则会覆盖上层真报告。
-    if (自检进行中) return { 时刻: stamp().full, 触发: trigger, 团: activeTeam, 结论: '跳过', 项数: 0, 故障数: 0, 警告数: 0, 未知数: 0, 组: [], 人话: '跳过：上层自检进行中（防重入递归）', 未知说明: '本次为嵌套触发，未重复检查。', 边界: '以上层自检结论为准。' }
+    if (自检进行中) return { 时刻: stamp().full, 触发: trigger, 团: 当前团取(), 结论: '跳过', 项数: 0, 故障数: 0, 警告数: 0, 未知数: 0, 组: [], 人话: '跳过：上层自检进行中（防重入递归）', 未知说明: '本次为嵌套触发，未重复检查。', 边界: '以上层自检结论为准。' }
     自检进行中 = true
     let 报告
     try {
@@ -2083,7 +2222,7 @@ function audit(action, detail, 团) {
     } catch (e) {
       // b151：自检自身没跑成＝故障，绝不当通过
       报告 = {
-        时刻: stamp().full, 触发: trigger, 团: activeTeam, 结论: '故障',
+        时刻: stamp().full, 触发: trigger, 团: 当前团取(), 结论: '故障',
         项数: 0, 故障数: 1, 警告数: 0, 未知数: 0, 组: [],
         人话: '自检自身没跑成：' + (e?.message ?? String(e)) + '。不能当作检查通过。',
         未知说明: '自检整体失败，四组一项都没查成。',
@@ -2118,7 +2257,7 @@ function audit(action, detail, 团) {
     if (!旧) {
       try {
         const 首团 = loadTeam()
-        const 首板 = readText(taskBoardPathOf(首团))
+        const 首板 = (((板读(taskBoardPathOf(首团)) || {}).文本) ?? null)
         let 会名 = []
         try { 会名 = fs.readdirSync(meetingsDirOf(首团)) } catch {}
         已有数据 = (首板 !== null && 首板.trim() !== '') || 会名.some(n => n.endsWith('.md'))
@@ -2163,7 +2302,9 @@ function audit(action, detail, 团) {
   const meetingDomain = {}
 
   async function scanBoardCoreInner(team, { dryRun = false, trigger = 'manual', signal, callerAgent = null } = {}) {
-    const raw = readText(team.taskBoardPath)
+    const r2237 = 板读(team.taskBoardPath)
+    if (r2237.error) return { error: r2237.error }
+    const raw = r2237.文本
     if (raw === null) {
       return { error: '🐟 扫板失败：任务板文件不存在：' + team.taskBoardPath + '\n下一步：检查团队配置里的 taskBoardPath 是否指对位置。插件不会凭空造板。' }
     }
@@ -2272,7 +2413,8 @@ function audit(action, detail, 团) {
         continue
       }
       // 组2⑧ 发送前复核：重读任务板，工单已删/已闭环 → 本轮不再补投（不复活死单，也不打扰已经干完的人）。
-      const freshRaw = readText(team.taskBoardPath)
+      const r2346 = 板读(team.taskBoardPath)
+      const freshRaw = r2346.文本 ?? null
       const freshFound = freshRaw === null ? null : findOrderBlock(freshRaw, b.id)
       if (!freshFound || isClosed(freshFound.block)) {
         report.sendSkipped.push(b.id)
@@ -2293,7 +2435,8 @@ function audit(action, detail, 团) {
       let sendAborted = false // 组2⑧：发送途中发现工单已闭环/已删 → 中止剩余目标（已发出的照常留痕）
       for (const target of targets) {
         // 组2⑧ 逐目标再核：多个目标时，前一个发完可能已有人写完回执，后一个不再打扰。
-        const reRaw = readText(team.taskBoardPath)
+        const r2367 = 板读(team.taskBoardPath)
+        const reRaw = r2367.文本 ?? null
         const reFound = reRaw === null ? null : findOrderBlock(reRaw, b.id)
         if (!reFound || isClosed(reFound.block)) { sendAborted = true; break }
         let sent = false
@@ -2344,7 +2487,8 @@ function audit(action, detail, 团) {
           // 防并发改板后给「已闭环/已删除」的单继续投递（不复活死单、不给刚闭环的单刷打扰）。
           // 第一扇（i=0）进入前已由 freshFound 复核过，故从 i>0 起补核，省一次读盘。
           if (i > 0) {
-            const reRaw2 = readText(team.taskBoardPath)
+            const r2418 = 板读(team.taskBoardPath)
+            const reRaw2 = r2418.文本 ?? null
             const reFound2 = reRaw2 === null ? null : findOrderBlock(reRaw2, b.id)
             if (!reFound2 || isClosed(reFound2.block)) { sendAborted = true; break }
           }
@@ -2394,7 +2538,8 @@ function audit(action, detail, 团) {
     // 其间绝不插任何 await（Node 单线程同步读改写才原子）；通知 await 全留在上方循环里。
     // await 期间别人派的新单/写的回执/做的编辑全部保留，不再被入口旧快照静默抹掉。
     if (patches.length) {
-      const latest = readText(team.taskBoardPath)
+      const r2468 = 板读(team.taskBoardPath)
+      const latest = r2468.文本 ?? null
       if (latest !== null) {
         let patched = latest
         for (const p of patches) {
@@ -2417,7 +2562,8 @@ function audit(action, detail, 团) {
     // 解析总指挥窗→followup 直送→留痕。每轮每单只补投一次：成功清账·失败保留账下轮再试。
     // 全程同步无异步等待（deliverToIndependentWindow 是 followup）；直接 mutate 内存 state（下方 saveScanState 统一持久化·不再各自 load/save 防覆盖）。
     if (!dryRun) {
-      const latestRaw = readText(team.taskBoardPath)
+      const r2491 = 板读(team.taskBoardPath)
+      const latestRaw = r2491.文本 ?? null
       if (latestRaw !== null) {
         for (const [oid, acct] of Object.entries(state.orders)) {
           if (!acct?.receiptNotifyFailed) continue
@@ -2451,7 +2597,7 @@ function audit(action, detail, 团) {
     const scanAt = stamp().full
     // ⑦：扫板留痕——lastScan 带 bootId（区分哪次进程重启）；lastScanHistory 留最近 20 轮带 triggerDetail，
     // 解决「来路不明扫板」无从追溯（旧实现只存 lastScan 一轮、审计不记触发源）。预览模式不留痕。
-    const triggerDetail = (TRIGGER_LABEL[trigger] || trigger) + '｜装窗 ' + installed.size + ' 扇｜重启延迟 ' + scanDelaySeconds + ' 秒｜bootId ' + bootId
+    const triggerDetail = (TRIGGER_LABEL[trigger] || trigger) + '｜装窗 ' + installed.size + ' 扇｜重启延迟 ' + scanDelaySeconds + ' 秒｜bootId ' + bootId.slice(0, 8) + '…' + bootId.slice(-4)
     state.lastScan = { at: scanAt, trigger, dryRun, bootId }
     if (!dryRun) {
       const scanHist = Array.isArray(state.lastScanHistory) ? state.lastScanHistory : []
@@ -2665,7 +2811,9 @@ function audit(action, detail, 团) {
     const team = loadTeam()
     if (!team || team.error) return { 态: '未知', 因: '团队配置读不到', 项: [] }
     const 板绝 = path.resolve(team.taskBoardPath)
-    const raw = readText(板绝)
+    const r2739 = 板读(板绝)
+    if (r2739.error) return { 态: '未知', 因: r2739.error, 项: [] }
+    const raw = r2739.文本
     if (raw === null) return { 态: '未知', 因: '任务板读不到', 项: [] }
     const 行 = raw.split('\n')
     const 项 = []
@@ -2710,6 +2858,7 @@ function audit(action, detail, 团) {
       archivedIdentities, // 归档态 live 路：已归档窗运行期名单（谓词甲·面板 archivedOffline 态数据源）
       archivedTargetNames, // 归档态落盘离线路：roster name→id 映射（谓词乙·R3 增强·重启后离线归档窗）
       archiveAware: () => archiveAware, // 注入可见化：workspaceRegistry 是否就绪（面板头部小字提示）
+      archiveFallback: () => 归档回退, // 批23（23号·F6）：回退态显式话术（未注入/注入失败·面板状态行数据源）
       selfCheck: readSelfCheckReport, // 令011 7.3：面板只读最近一次自检报告（不在每次 GET 重跑，避免频繁写盘）
       panelHints: () => ({ restoreHint: panelState.restoreHint, lockRejectHint: panelState.lockRejectHint, memberDeletedHint: panelState.memberDeletedHint, takeoverHint: panelState.takeoverHint, saveRejectHint: panelState.saveRejectHint, teamHint: panelState.teamHint, scanSkip: panelState.scanSkip }), // P1-4（V3步3）：hints 透出＝panelState 七槽预览（scanSkip＝批1单1改5·扫板跳过原因汇总·只读·非活跃团由 panel-server 置 null）
       通知账摘要: () => 通知账.slice().reverse(), // P1-3（V3步4）：通知三态账摘要（最新在前·只读内存账·面板 pendingNotifications 数据源）
@@ -2773,15 +2922,23 @@ function audit(action, detail, 团) {
               const rest = t.slice(tm[0].length).trimStart()
               // 通用报到模式（不限活跃团成员：跨团成员名也能识别并拒绝，避免跨团报到静默漏判）
               if (/^[^\s·:：]+\s*(报到|报道)/.test(rest)) {
-                if (tm[1] !== activeTeam) {
-                  record.state.teamHint = '🐟 报到被拒绝：本插件实例当前只活跃「' + activeTeam + '」团，不能报到「' + tm[1] + '」团。\n下一步：换团是用户级操作——请用户把插件配置里的「当前干活的团」改成新团名，再重启 DSH 重新报到（旧团身份不迁移，各团数据天然隔离）。'
+                if (tm[1] !== 当前团取()) {
+                  record.state.teamHint = '🐟 报到被拒绝：本插件实例当前只活跃「' + 当前团取() + '」团，不能报到「' + tm[1] + '」团。\n下一步：换团是用户级操作——请用户把插件配置里的「当前干活的团」改成新团名，再重启 DSH 重新报到（旧团身份不迁移，各团数据天然隔离）。'
                   break
                 }
                 t = rest
               }
             }
             const m = t.match(checkinRe)
-            if (!m) continue
+            if (!m) {
+              // 批23（21号·F3）：未知名显形——形如「XX报到/报道」但非成员名非团队名→注入可见提示（本轮可见＋restoreHint 下轮兜底）·仍 continue 不挡更早有效报到
+              const 未知 = t.match(/^([^\s·:：]+)\s*(报到|报道)/)
+              if (未知 && 未知[1] !== 当前团取()) {
+                record.state.restoreHint = '🐟 报到未识别：没有「' + 未知[1] + '」这个团队（本实例活跃团「' + 当前团取() + '」）。\n下一步：可选：' + team.members.map(x => x.name).join('、') + '。'
+                if (Array.isArray(decision.messages)) decision.messages.push(makeUserMessage(record.state.restoreHint))
+              }
+              continue
+            }
             // C 乙①（两类窗共同底线）：叙述性后缀（完毕/完成/成功）＝转述非口令 → 拒，继续反扫更早消息（不因前一条无效整批放弃·第14步）。
             const after = t.slice(m[0].length)
             if (narrSuffixRe.test(after)) continue
@@ -2794,7 +2951,7 @@ function audit(action, detail, 团) {
               // O2：无效名字不静默——回「没这个成员＋可选名单」轻提示（restoreHint 下轮可见），仍 continue 不挡更早有效报到
               record.state.restoreHint = '🐟 报到未识别：团队里没有「' + m[1] + '」。\n下一步：可选：' + team.members.map(x => x.name).join('、') + '。'
               // 批1单1·O9：提示本轮可见（注入 decision.messages；restoreHint 下轮兜底仍在）。不报错不阻断·不锁不写。
-              if (Array.isArray(decision.messages)) decision.messages.push({ type: 'text', text: record.state.restoreHint })
+              if (Array.isArray(decision.messages)) decision.messages.push(makeUserMessage(record.state.restoreHint))
               continue
             }
             // ① 锁判定＝内存 ?? 持久化：删成员后内存身份失效，持久化锁仍挡异名（须用户重置）
@@ -2835,7 +2992,7 @@ function audit(action, detail, 团) {
               // B 异名拒绝：身份已锁定，不变；提示写进身份上下文，窗口下轮能看到并转告用户
               record.state.lockRejectHint = '🐟 报到被拒绝：本窗口身份已锁定为「' + current.name + '」，不能换成「' + member.name + '」。如确需更换，请请示用户（用户确认后由总指挥用 pond_reset_identity 重置本窗口身份）。重置须用户明示 confirm:true，成员自己换不了。'
               // 批1单1·O9：提示本轮可见（注入 decision.messages；lockRejectHint 下轮兜底仍在）。不报错不阻断·不锁不写。
-              if (Array.isArray(decision.messages)) decision.messages.push({ type: 'text', text: record.state.lockRejectHint })
+              if (Array.isArray(decision.messages)) decision.messages.push(makeUserMessage(record.state.lockRejectHint))
               break
             }
             // 未报到：设定身份＋锁定＋持久化（重启不丢·令K1c 按窗口会话编号·公共名窗免报到）
@@ -2931,6 +3088,10 @@ function audit(action, detail, 团) {
               if (跨团判.跨团) {
                 // 批15修1：跨团不置 null——identity 原位保留每轮重判；切回主团后 currentMember 自动命中恢复（39号P1并发切团永久失效根治）
                 state.memberDeletedHint = '🐟 你不在当前团：本窗口身份属于「' + 跨团判.名单.join('、') + '」，当前团成员表里没有你。\n下一步：在本窗重新报到（发「XX报到」），或由总指挥切回原团继续（切回后自动恢复·无需重启）。'
+              } else if (删团判(state.identity, windowKey(agent))) {
+                // 批22（10号·0.8.6 删除团）：真删团（任何团都查不到＋台账有据）≠ 删成员卡——话术分流防误报
+                state.identity = null
+                state.memberDeletedHint = '🐟 你的团已被删除·请重新报到：本窗口身份所属团队已被总指挥删除（删团台账有据）。\n下一步：请用户确认后由总指挥用 pond_reset_identity 重置本窗口，再报到到现存团队。'
               } else {
                 state.identity = null
                 state.memberDeletedHint = '🐟 你的成员卡已从团队配置里删除，身份已失效（锁记录保留，异名报到仍会被拒绝）。\n下一步：请用户确认后由总指挥用 pond_reset_identity 重置本窗口，再重新报到；如是误删，用户恢复配置后身份自动恢复。'
@@ -2953,6 +3114,8 @@ function audit(action, detail, 团) {
           if (state.takeoverHint) hints.push(state.takeoverHint)
           if (state.saveRejectHint) hints.push(state.saveRejectHint)
           if (state.teamHint) hints.push(state.teamHint)
+          // 批23（21号·F3）：无身份窗查台账窗键——命中加删团提示（只读零副作用·不置态）
+          if (!state.identity && 删团判(null, windowKey(agent))) hints.push('🐟 你的团已被删除·请重新报到：本窗口身份所属团队已被总指挥删除（删团台账有据）。\n下一步：请用户确认后由总指挥用 pond_reset_identity 重置本窗口，再报到到现存团队。')
           return hints.join('\n')
         }
       }))
@@ -2994,7 +3157,7 @@ function audit(action, detail, 团) {
   }
 
   function buildIdentityText(member, team) {
-    const t = team?.teamName || activeTeam
+    const t = team?.teamName || 当前团取()
     const lines = [
       '【鱼塘身份】',
       `你是「${member.name}」——${t}的${member.role}。`,
@@ -3109,6 +3272,10 @@ function audit(action, detail, 团) {
         if (state.takeoverHint && state.takeoverHint.includes('身份已让给新窗')) {
           return { error: state.takeoverHint + '\n（工具暂停使用·重新报到可接回。）' }
         }
+        // 批23（21号·F3）：无身份窗先查台账窗键——命中＝其团已被删除（比「你还没报到」更精确·只读零副作用）
+        if (删团判(null, windowKey(agent))) {
+          return { error: '🐟 你的团已被删除·请重新报到：本窗口身份所属团队已被总指挥删除（删团台账有据）。\n下一步：请用户确认后由总指挥用 pond_reset_identity 重置本窗口，再报到到现存团队。\n（工具暂停使用。）' }
+        }
         const team = loadTeam()
         const names = Array.isArray(team?.members) ? team.members.map(m => m.name).join('、') : '团队成员'
         const example = Array.isArray(team?.members) && team.members[0] ? team.members[0].name : 'XX'
@@ -3121,6 +3288,10 @@ function audit(action, detail, 团) {
         if (跨团判.跨团) {
           // 批15修1（双处同款）：跨团不置 null——身份原位保留每轮重判，切回主团自动恢复（39号P1根治）
           state.memberDeletedHint = '🐟 你不在当前团：本窗口身份属于「' + 跨团判.名单.join('、') + '」，当前团成员表里没有你。\n下一步：在本窗重新报到（发「XX报到」），或由总指挥切回原团继续（切回后自动恢复·无需重启）。'
+        } else if (删团判(state.identity, windowKey(agent))) {
+          // 批22（10号·0.8.6 删除团）：同款分流（requireIdentity 面）
+          state.identity = null
+          state.memberDeletedHint = '🐟 你的团已被删除·请重新报到：本窗口身份所属团队已被总指挥删除（删团台账有据）。\n下一步：请用户确认后由总指挥用 pond_reset_identity 重置本窗口，再报到到现存团队。'
         } else {
           state.identity = null
           state.memberDeletedHint = '🐟 你的成员卡已从团队配置里删除，身份已失效。\n下一步：请用户确认后由总指挥用 pond_reset_identity 重置本窗口，再重新报到；如是误删，用户恢复配置后身份自动恢复。'
@@ -3152,7 +3323,9 @@ function audit(action, detail, 团) {
         if (check.error) return check.error
         const team = loadTeam()
         if (team?.error) return team.error
-        const raw = readText(team.taskBoardPath)
+        const r3226 = 板读(team.taskBoardPath)
+        if (r3226.error) return r3226.error
+        const raw = r3226.文本
         if (raw === null) return '🐟 任务板读取失败：文件不存在或不可读：' + team.taskBoardPath + '\n下一步：检查团队配置里的 taskBoardPath 是否指对位置；板子真不存在就请用户确认路径，插件不会凭空造板。'
         // P2-3 批2影子模式：read_board 回水位（板字节/上限＋当前归档模式；超上限提示滚行归档，与 writeText 板闸同常量）。
         const 板闸读 = 板闸字节()
@@ -3191,7 +3364,9 @@ function audit(action, detail, 团) {
         // 甲级必修件1/3/4：板写重试循环——每轮重读板并**重跑全部校验**（他窗若已认领，「本单已认领」守卫须生效；
         // 否则重读后直接改写会覆盖他人认领标记）。两写保持既有「板先账后」；板成功后只补账，绝不重写板。
         for (let attempt = 0; attempt < 3; attempt++) {
-          const raw = readText(team.taskBoardPath)
+          const r3265 = 板读(team.taskBoardPath)
+          if (r3265.error) return r3265.error
+          const raw = r3265.文本
           if (raw === null) return '🐟 任务板读取失败：' + team.taskBoardPath + '\n下一步：检查团队配置里的 taskBoardPath 是否指对位置。'
           const found = findOrderBlock(raw, workOrderId)
           if (!found) return '🐟 认领失败：任务板上找不到工单「' + workOrderId + '」。\n下一步：用 pond_read_board 读板核对工单号（板尾最新为准）。'
@@ -3297,7 +3472,9 @@ function audit(action, detail, 团) {
         if (check.error) return check.error
         const team = loadTeam()
         if (team?.error) return team.error
-        const raw = readText(team.taskBoardPath)
+        const r3371 = 板读(team.taskBoardPath)
+        if (r3371.error) return r3371.error
+        const raw = r3371.文本
         if (raw === null) return '🐟 任务板读取失败：' + team.taskBoardPath + '\n下一步：检查团队配置里的 taskBoardPath 是否指对位置。'
         const found = findOrderBlock(raw, workOrderId)
         if (!found) return '🐟 回执失败：任务板上找不到工单「' + workOrderId + '」。\n下一步：用 pond_read_board 读板核对工单号。'
@@ -3450,7 +3627,9 @@ function audit(action, detail, 团) {
         // 两写保持既有「账先板后」：账冲突时板未写，重试无重复块风险；账成功而板冲突则跳号不撞号（号作废留痕）。
         let id = null
         for (let attempt = 0; attempt < 3; attempt++) {
-          const raw = readText(team.taskBoardPath)
+          const r3524 = 板读(team.taskBoardPath)
+          if (r3524.error) return r3524.error
+          const raw = r3524.文本
           if (raw === null) return '🐟 派单失败：任务板文件不存在：' + team.taskBoardPath + '\n下一步：检查团队配置里的 taskBoardPath 是否指对位置。任务板是团队唯一账本，插件不会凭空造新板。'
           // base 三态：原文串／ENOENT⇒ABSENT（首建并发保护）／其他读失败⇒留痕＋失败话术，禁静默当首建
           let stBase
@@ -3660,7 +3839,9 @@ function audit(action, detail, 团) {
     // 检测＝全板逐行扫描（无节锚·位置不是闸）；计数候选行＝含全角｜或半角|的行，不含分隔符者不进候选不计数。
     // 同步执行：只改 state 两键（transported 行指纹／transportHistory 审计元数据），持久化由调用方统一承担；板只读不改。
     function transportMemberSpeech(team, report, state, opts) {
-      const boardRaw = readText(team.taskBoardPath)
+      const r3734 = 板读(team.taskBoardPath)
+      if (r3734.error) return
+      const boardRaw = r3734.文本
       if (boardRaw === null) return
       const at = opts?.at ?? stamp().full
       const dir = meetingsDirOf(team)
@@ -4263,7 +4444,9 @@ function audit(action, detail, 团) {
     // 会议无工单号＝板尾独立行（非 markReceiptNotifyLine 块内行）。📢下行推进前缀（与②b ✅上行完成公告区分）。
     // 公告行拼接用字符串 +（议题含 $ 不展开·防夹带·不用 replace 第二参插用户文本）。板缺失/写失败返回 {ok:false} 诚实报不假成功（纪要已落盘推进成功·公告是拉附加）。
     function appendMeetingProgressLine(team, file, targetPhase, text) {
-      const boardRaw = readText(team.taskBoardPath)
+      const r4337 = 板读(team.taskBoardPath)
+      if (r4337.error) return { ok: false, reason: r4337.error }
+      const boardRaw = r4337.文本
       if (boardRaw === null) return { ok: false, reason: '任务板文件不存在（' + team.taskBoardPath + '），插件不凭空造板' }
       const subjM = text.match(/^- 议题：(.+)$/m)
       const subjectTxt = subjM ? subjM[1].trim() : '（议题未记录）'
@@ -4285,7 +4468,9 @@ function audit(action, detail, 团) {
 
     // 板尾追加安全闸（复用②a 成熟模式：readText→null 不造板→去尾空白＋换行＋行→writeText try-catch 诚实报）。②b speak 留痕/催办公告/全员完成公告共用。
     function appendBoardLineSafe(team, line) {
-      const boardRaw = readText(team.taskBoardPath)
+      const r4359 = 板读(team.taskBoardPath)
+      if (r4359.error) return { ok: false, reason: r4359.error }
+      const boardRaw = r4359.文本
       if (boardRaw === null) return { ok: false, reason: '任务板文件不存在（' + team.taskBoardPath + '），插件不凭空造板' }
       try {
         writeText(team.taskBoardPath, boardRaw.replace(/\s*$/, '\n') + '\n' + line)
@@ -4713,15 +4898,15 @@ function audit(action, detail, 团) {
           file = resolveMeetingFile(team, file)
           if (!file) return '🐟 为安全起见，会议工具只能写会议目录内的文件：' + meetingsDirOf(team) + '\n下一步：不填 meetingFile（默认最新一场），或传会议目录内的文件路径。'
         } else {
-          const 活跃场 = fs.readdirSync(meetingsDirOf(team)).filter(f => { if (!f.startsWith('会议-') || !f.endsWith('.md')) return false; const r0 = readText(path.join(meetingsDirOf(team), f)); return r0 !== null && (currentPhase(r0) === '全员发言中' || currentPhase(r0) === '全员复审中'); });
+          const 活跃场 = fs.readdirSync(meetingsDirOf(team)).filter(f => { if (!f.startsWith('会议-') || !f.endsWith('.md')) return false; const f绝 = path.join(meetingsDirOf(team), f); if (!墙内校验(f绝)) return false; const r0 = readText(f绝); return r0 !== null && (currentPhase(r0) === '全员发言中' || currentPhase(r0) === '全员复审中'); });
           if (!meetingFile && 活跃场.length > 1) return '🐟 同时开着几场会。为避免记错场，请带上会议文件名（meetingFile）再操作（文件名在通知里）。';
           const 活跃0 = 活跃场 // 锚241件4：并一次 readdir 复用活跃场（同条件同结果·行为等价·多场拒/单活跃直取/lastNotified 兜底三路回归证）
           if (!meetingFile && 活跃0.length === 1) { file = path.join(meetingsDirOf(team), 活跃0[0]); } else {
-          const stN = loadScanState(); const bnN = stN && stN.lastNotifiedMeeting; const cand = bnN ? path.join(meetingsDirOf(team), bnN) : null; const candRaw = cand ? readText(cand) : null; file = (candRaw !== null && (currentPhase(candRaw) === '全员发言中' || currentPhase(candRaw) === '全员复审中')) ? cand : latestMeeting(team)
+          const stN = loadScanState(); const bnN = stN && stN.lastNotifiedMeeting; const cand = bnN ? path.join(meetingsDirOf(team), bnN) : null; const candRaw = cand && 墙内校验(cand) ? readText(cand) : null; file = (candRaw !== null && (currentPhase(candRaw) === '全员发言中' || currentPhase(candRaw) === '全员复审中')) ? cand : latestMeeting(team)
           }
           if (!file) return '还没有会议记录。\n下一步：请先用 pond_call_meeting 发起会议。'
         }
-        const raw = readText(file)
+        const raw = 墙内校验(file) ? readText(file) : null
         if (raw === null) return '🐟 会议记录读取失败：' + file + '\n下一步：确认文件存在。'
         const cur = currentPhase(raw)
         if (cur !== '全员发言中' && cur !== '全员复审中') {
@@ -4846,7 +5031,9 @@ function audit(action, detail, 团) {
         if (check.error) return check.error
         const team = loadTeam()
         if (team?.error) return team.error
-        const raw = readText(team.taskBoardPath)
+        const r4920 = 板读(team.taskBoardPath)
+        if (r4920.error) return r4920.error
+        const raw = r4920.文本
         if (raw === null) return '🐟 编辑失败：任务板文件不存在：' + team.taskBoardPath + '\n下一步：检查团队配置里的 taskBoardPath。'
         const found = findOrderBlock(raw, workOrderId)
         if (!found) return '🐟 编辑失败：任务板上找不到工单「' + workOrderId + '」。\n下一步：用 pond_read_board 读板核对工单号。'
@@ -5360,11 +5547,12 @@ function audit(action, detail, 团) {
           prompt = member.name + '报到\n' + member.openingPrompt
         } else {
           const lines = [member.name + '报到']
-          lines.push('你是「' + member.name + '」——' + (team.teamName || activeTeam) + '的' + member.role + '。')
+          lines.push('你是「' + member.name + '」——' + (team.teamName || 当前团取()) + '的' + member.role + '。')
           if (member.duty) lines.push('职责：' + member.duty)
           if (member.prompt) lines.push('工作守则：' + member.prompt)
           // 当前任务：只取 @该成员且进行中（未闭环）的工单
-          const raw = readText(team.taskBoardPath)
+          const r5438 = 板读(team.taskBoardPath)
+          const raw = r5438.文本 ?? null
           if (raw === null) {
             lines.push('当前任务：任务板暂时读不到，开工后自己读板核对。')
           } else {
@@ -5412,7 +5600,7 @@ function audit(action, detail, 团) {
         const check = requireLeader(override)
         if (check.error) return check.error
         // 绕过缓存直接读最新配置（防拿旧缓存覆盖别人的改动）
-        const file = path.join(teamsDir, activeTeam + '.json')
+        const file = path.join(teamsDir, 当前团取() + '.json')
         let team
         try {
           team = JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -5452,7 +5640,8 @@ function audit(action, detail, 团) {
           if (target.canAssign === true) return '🐟 不能移除总指挥「' + target.name + '」：指挥是结构位，移除会断派单/开会/验收线。\n下一步：如确要换总指挥，请用户直接改配置文件里的 canAssign 归属。'
           // 扫其未闭环工单，提示改派（不自动丢单，板子留着）
           let reassignHint = ''
-          const boardRaw = readText(team.taskBoardPath)
+          const r5526 = 板读(team.taskBoardPath)
+          const boardRaw = r5526.文本 ?? null
           if (boardRaw !== null) {
             const open = allOrderBlocks(boardRaw).filter(b => assigneeOf(b.block) === target.name && !isClosed(b.block))
             if (open.length) reassignHint = '\n⚠️ 她还有未闭环工单：' + open.map(b => b.id).join('、') + '。请用 pond_edit_task 改派给别人，避免丢单（板子留着，不会自动删）。'
@@ -5557,7 +5746,8 @@ function audit(action, detail, 团) {
         if (改名备 !== null && name !== undefined && name !== target.name) {
           const oldName = target.name
           try {
-            const boardRaw = readText(team.taskBoardPath)
+            const r5631 = 板读(team.taskBoardPath)
+            const boardRaw = r5631.文本 ?? null
             if (boardRaw === null) {
               boardSyncNote = '\n⚠️ 任务板同步失败：板文件不存在（' + team.taskBoardPath + '），改名本身已生效。\n下一步：用 pond_read_board 读板核对；板面 @' + oldName + ' 的工单请用 pond_edit_task 改派或报总指挥处理。'
             } else {
@@ -5755,11 +5945,13 @@ function audit(action, detail, 团) {
         if (check.error) return check.error
         const team = loadTeam()
         if (team?.error) return team.error
-        const 原 = readText(team.taskBoardPath)
+        const r5829 = 板读(team.taskBoardPath)
+        if (r5829.error) return r5829.error
+        const 原 = r5829.文本
         if (原 === null) return '🐟 导出失败：任务板读不到：' + team.taskBoardPath + '\n下一步：核对团队配置 taskBoardPath 是否指对位置。'
         const 名 = String(fileName ?? '').trim() || ('板-脱敏-' + stamp().file + '.md')
         if (/[\\/]/.test(名) || 名.includes('..')) return '🐟 导出被拒：文件名不许含路径分隔符或上跳（防落点越界覆盖既有件）。\n下一步：只给纯文件名，例 板-脱敏.md。'
-        const 导出目 = path.join(pondRoot, '导出', activeTeam)
+        const 导出目 = path.join(团根取(), '导出', 当前团取())
         const 落 = path.resolve(导出目, 名)
         const 板绝 = path.resolve(team.taskBoardPath)
         const 纪绝 = path.resolve(meetingsDirOf(team))
@@ -5866,14 +6058,21 @@ function audit(action, detail, 团) {
     const switchTeam = {
       name: 'pond_switch_team',
       description: '切团（总指挥）：把当前团切到另一已建团（写状态/当前团.json·本窗口即时生效）＋双审计（旧团账记切出·新团账记切入）＋团队缓存与身份缓存失效＋面板随切重置。切团为全局操作：其他窗口的成员工具会提示「你不在当前团」，切回后自动恢复（无需重启）。建团测试建议加 noSwitch 只建不切。',
-      parameters: { type: 'object', properties: { teamName: { type: 'string', description: '目标团队名（须已建团·团队 JSON 含 teamTag）' } }, required: ['teamName'] },
+      parameters: { type: 'object', properties: { teamName: { type: 'string', description: '目标团队名（须已建团·团队 JSON 含 teamTag）' }, confirm: { type: 'boolean', description: '批20·R6 无身份窗自救通道：本窗从未报到时传 true 表示用户明示同意切回（审计留痕「切团（无身份窗自救·用户明示）」）；有身份窗此参数不扩大权限（仍走总指挥判定）' } }, required: ['teamName'] },
       output: textOutput,
-      execute: async ({ teamName }) => {
-        const check = requireIdentity()
-        if (check.error) return check.error
-        const leader = leaderName()
-        if (!leader || check.identity.name !== leader) {
-          return '🐟 这个操作只有' + (leader ?? '总指挥') + '（总指挥）能用。你是「' + check.identity.name + '」。\n下一步：把切团事项报给' + (leader ?? '总指挥') + '，由她决定。'
+      execute: async ({ teamName, confirm }, exec) => {
+        // 批20（29号·项6·R6）：死锁破除——切团后重启＝新会话键→全窗无身份→无窗能切回。无身份＋用户明示（confirm:true）＝自救放行。
+        // 曾报到身份失效（成员被删/身份让渡）不算「从未报到」：仍走 requireIdentity 拒（防绕过删成员/让渡语义）。
+        // 批20（29号·项5·R5）：面板调用（exec.viaPanel）＝用户操作面板＝用户明示，跳过窗口身份与总指挥判定（PANEL_CALLER 自带 canAssign）。
+        const 自救 = confirm === true && !state.identity && !state.memberDeletedHint && !state.takeoverHint && !(exec && exec.viaPanel === true)
+        const check = 自救 ? null : requireIdentity(exec)
+        if (!自救) {
+          if (check.error) return check.error
+          const 经面板 = exec && exec.viaPanel === true
+          const leader = leaderName()
+          if (!经面板 && (!leader || check.identity.name !== leader)) {
+            return '🐟 这个操作只有' + (leader ?? '总指挥') + '（总指挥）能用。你是「' + check.identity.name + '」。\n下一步：把切团事项报给' + (leader ?? '总指挥') + '，由她决定。'
+          }
         }
         const 旧团 = 当前团取()
         const 新团 = String(teamName || '').trim()
@@ -5883,10 +6082,13 @@ function audit(action, detail, 团) {
         let 目标
         try { 目标 = JSON.parse(fs.readFileSync(目标件, 'utf8')) } catch { return '🐟 切团失败：目标团「' + 新团 + '」不存在（' + 目标件 + ' 读不到）。\n下一步：先建团再切。' }
         if (!目标 || typeof 目标.teamTag !== 'string' || !目标.teamTag.trim()) return '🐟 切团失败：目标团「' + 新团 + '」缺团标记 teamTag（无标记拒启）。\n下一步：给目标团队 JSON 补 teamTag 再切。'
+        // 批20（29号·项3）：切入审计落目标团根——目标团团档 teamRoot 非空则用之；空＝无teamRoot团根即全局根（pondRoot·老团零迁移语义·与其自身审计日志落点一致）。
+        const 目标根 = (typeof 目标.teamRoot === 'string' && 目标.teamRoot.trim()) ? path.resolve(目标.teamRoot) : path.resolve(pondRoot)
+        const 审计动作 = 自救 ? '切团（无身份窗自救·用户明示）' : (exec && exec.viaPanel === true ? '切团（经面板·用户操作）' : '切团')
         // 双审计第一步：切入落新团账（显式目标团·此刻状态未切）。失败即阻断＝零痕（宁切不成不单边·鱼大批10终核裁③）。
-        try { audit('切团', '切入：' + 旧团 + ' → ' + 新团, 新团) } catch (e) { return '🐟 切团失败（切入审计未落·切团未发生）：' + (e?.message ?? String(e)) + '\n下一步：重试；反复失败报总指挥。' }
+        try { audit(审计动作, '切入：' + 旧团 + ' → ' + 新团, 新团, 目标根) } catch (e) { return '🐟 切团失败（切入审计未落·切团未发生）：' + (e?.message ?? String(e)) + '\n下一步：重试；反复失败报总指挥。' }
         // 双审计第二步：切出落旧团账（此刻 当前团取() 仍是旧团）
-        try { audit('切团', '切出：' + 旧团 + ' → ' + 新团) } catch (e) { return '🐟 切团失败（切出审计未落·状态未切）：' + (e?.message ?? String(e)) + '\n下一步：报总指挥人工核对（新团账已有切入记录）。' }
+        try { audit(审计动作, '切出：' + 旧团 + ' → ' + 新团) } catch (e) { return '🐟 切团失败（切出审计未落·状态未切）：' + (e?.message ?? String(e)) + '\n下一步：报总指挥人工核对（新团账已有切入记录）。' }
         // 写当前团件（原子写·冷生效）
         const 件 = 当前团件()
         try {
@@ -5899,7 +6101,7 @@ function audit(action, detail, 团) {
         // 身份无缓存（loadIdentities 每次读盘·identityFile 随当前团取自动切换）＝旧窗天然失效
         // 面板随切重置：hints 清空（旧团提示不适用于新团）
         panelState = { identity: null, targetName: null, membership: null, restoreHint: null, lockRejectHint: null, memberDeletedHint: null, takeoverHint: null, saveRejectHint: null, teamHint: null, scanSkip: null }
-        return '✅ 已切团：' + 旧团 + ' → ' + 新团 + '（本窗口即时生效·其他窗口切回后自动恢复·双审计已落两团账·面板已重置）。\n下一步：新团各窗口重新报到；旧团窗口身份按团隔离（切回原团自动恢复），需要时切回原团续跑（回切续跑：原团身份文件未动）。'
+        return '✅ 已切团：' + 旧团 + ' → ' + 新团 + '（本窗口即时生效·其他窗口切回后自动恢复·双审计已落两团账·面板已重置）' + (自救 ? '（无身份窗自救·用户明示·审计已留痕）' : '') + '。\n下一步：新团各窗口重新报到；旧团窗口身份按团隔离（切回原团自动恢复），需要时切回原团续跑（回切续跑：原团身份文件未动）。'
       }
     }
     // 批11（蓝图批7·P0-3 建团向导 MVP）：pond_create_team＝面板「创建第一个团队」按钮走后端（只经面板显式确认）。
@@ -5956,7 +6158,8 @@ function audit(action, detail, 团) {
           const 名单 = 面板态 ? [...new Set(成员们)] : [...new Set([创建者, ...成员们])]
           const 成员行 = 名单.map(n => ({ memberId: 'm-' + n + '-' + 名, name: n, role: n === 团长名 ? '团长·总指挥' : '成员', duty: '', canAssign: n === 团长名, prompt: '' }))
           const 板路 = path.join(板目, '任务板.md')
-          const 团 = { teamName: 名, teamTag: '团-' + 名, taskBoardPath: 板路, workOrderPrefix: 'FP', meetingsDir: 会目, members: 成员行 }
+          // 批19（27v2 三.1）：建团团档记录 teamRoot＝墙根——团根取() 优先读此字段，新团各住各家；老团无字段回退 pondRoot 零迁移。
+          const 团 = { teamName: 名, teamTag: '团-' + 名, teamRoot: 墙, taskBoardPath: 板路, workOrderPrefix: 'FP', meetingsDir: 会目, members: 成员行 }
           const tmp = path.join(teamsDir, '.tmp-' + 名 + '-' + process.pid + '-' + Date.now())
           fs.writeFileSync(tmp, JSON.stringify(团, null, 2), 'utf8')
           fs.renameSync(tmp, 团件)
@@ -5982,8 +6185,96 @@ function audit(action, detail, 团) {
         }
       }
     }
+    // 批22（10号·0.8.6 删除团）：删除团队工具——总指挥/面板专用·破坏性不可恢复。删前强制快照（teamsDir/删团快照/<团>-<时刻>/·tgz 以团根为根＋manifest 含 SHA 与成员表）＋写删团台账（第五要素「成员：」供删团判）；清团档＋团根八白名单目录；当前团/最后一团/无 confirm 拒；白名单外一律保留并提示；缓存全失效。
+    const deleteTeam = {
+      name: 'pond_delete_team',
+      description: '删除一个团队（破坏性·不可恢复）：删前强制快照留档（teamsDir/删团快照/<团>-<时刻>/）＋写删团台账；清团档与团根白名单目录；当前团/最后一团拒绝；须 confirm:true（用户明示）；白名单外一律保留。',
+      parameters: { type: 'object', properties: {
+        teamName: { type: 'string', description: '要删除的团队名（必填）' },
+        confirm: { type: 'boolean', description: '必须传 true（用户已明示确认删除·面板打字确认后也传 true）' },
+        confirmName: { type: 'string', description: '批23（22号·F2）面板打字确认的团队名·服务端双校验（须===teamName）' }
+      }, required: ['teamName', 'confirm'] },
+      output: textOutput,
+      execute: async (args, exec) => {
+        try {
+          const check = requireIdentity(exec)
+          if (check.error) return check.error
+          const 面板态 = !!(check.identity && check.identity.viaPanel === true)
+          if (!面板态 && check.identity && check.identity.canAssign !== true) return '🐟 只有鱼大（总指挥）能删除团队。\n下一步：报总指挥删除，或经面板（团队管理）操作。'
+          const 团名原 = String(args?.teamName ?? '')
+          const 团名 = 团名原.trim()
+          if (!团名) return '🐟 团队名必填：pond_delete_team(teamName, confirm:true)。'
+          if (团名 === '当前团') return '🐟 团队名非法：当前团（该名与当前团指针件重名）。'
+          if (args?.confirm !== true) return '🐟 删除团队须用户明示：confirm:true 才执行（零删除零快照）。\n下一步：确认后再传 confirm:true。'
+          // 批23（22号·F2）：服务端双校验——confirm===true 且 confirmName 完整等于 teamName（面板打字确认防误删）
+          if ((args?.confirmName ?? '') !== 团名) return '🐟 删除被拒：确认未完成（须完整输入团队名确认·confirmName===teamName）。零删除零快照。\n下一步：在面板输入框完整输入「' + 团名 + '」后再确认删除。'
+          const 现团 = 当前团取()
+          const 档绝 = path.join(path.resolve(teamsDir), 团名 + '.json')
+          if (墙内校验真(档绝, path.resolve(teamsDir)) !== true) return '🐟 团队名非法：' + 团名 + '。'
+          let 目标 = null
+          try { 目标 = JSON.parse(fs.readFileSync(档绝, 'utf8')) } catch { return '🐟 团队不存在：' + 团名 + '（幂等·零副作用）。' }
+          let 团数 = 0
+          for (const f of fs.readdirSync(path.resolve(teamsDir))) { if (f.endsWith('.json') && f !== '当前团.json') 团数++ }
+          if (团数 <= 1) return '🐟 不能删除最后一个团队：' + 团名 + '（最后一团必须保留·防全团清空）。\n下一步：先建新团再删。'
+          if (团名 === 现团) return '🐟 不能删除当前团：' + 现团 + '。\n下一步：先切到其他团再删（当前团数据完好）。'
+          const 目标根 = (typeof 目标.teamRoot === 'string' && 目标.teamRoot.trim()) ? path.resolve(目标.teamRoot) : path.resolve(pondRoot)
+          const 时刻 = stamp().full
+          const 时刻紧 = 时刻.replace(/[^\d]/g, '')
+          const 快照目录 = path.join(path.resolve(teamsDir), '删团快照', 团名 + '-' + 时刻紧)
+          let 成员表 = []
+          // ① 快照（失败→删除中止·零删除）
+          try {
+            fs.mkdirSync(快照目录, { recursive: true })
+            fs.copyFileSync(档绝, path.join(快照目录, 团名 + '.json'))
+            const 目录清单 = []
+            for (const 白 of 白名单目录) {
+              const 白绝 = path.join(目标根, 白)
+              if (fs.existsSync(白绝)) {
+                const tgz = 白 + '.tgz'
+                execSync('tar -czf ' + JSON.stringify(path.join(快照目录, tgz)) + ' -C ' + JSON.stringify(目标根) + ' ' + JSON.stringify(白), { stdio: 'ignore' })
+                const sha = createHash('sha256').update(fs.readFileSync(path.join(快照目录, tgz))).digest('hex')
+                目录清单.push({ 目录: 白, 文件: tgz, sha256: sha })
+              }
+            }
+            成员表 = Array.isArray(目标.members) ? 目标.members.map(m => m?.memberId).filter(Boolean) : []
+            fs.writeFileSync(path.join(快照目录, 'manifest.json'), JSON.stringify({
+              团名, 时刻, 打包根: 目标根, 团档SHA256: createHash('sha256').update(fs.readFileSync(档绝)).digest('hex'), 目录清单, 成员表
+            }, null, 2) + '\n')
+          } catch (e) {
+            return '🐟 删除中止：快照失败（' + (e?.message ?? String(e)) + '）——零删除。\n下一步：检查权限后重试。'
+          }
+          // ② 台账（第五要素「成员：」供删团判查窗）
+          // 批23（21号·F3）：先取窗键后删状态——删状态目录前读 目标根/状态/<团>/窗口身份.json 的键集（header.id）并入台账「窗键：」段（供未报到窗判「团已删除」）。
+          const 窗键集 = []
+          try {
+            const 身份文 = readText(path.join(目标根, '状态', 团名, '窗口身份.json'))
+            if (身份文) 窗键集.push(...Object.keys(JSON.parse(身份文)))
+          } catch { /* 身份件读不动＝无窗键可记（不阻断删团） */ }
+          const 台账绝 = path.join(path.resolve(teamsDir), '删团台账.md')
+          fs.appendFileSync(台账绝, '- ' + 时刻 + ' ｜ ' + 团名 + ' ｜ 操作者：' + (面板态 ? '用户（经面板）' : (check.identity?.name || '总指挥')) + ' ｜ 快照：' + 快照目录 + ' ｜ 成员：' + (成员表.join(',') || '无') + ' ｜ 窗键：' + (窗键集.join(',') || '无') + '\n')
+          // ③ 删除（白名单目录逐个删·白名单外保留）
+          let 删白 = 0
+          for (const 白 of 白名单目录) {
+            const 白绝 = path.join(目标根, 白)
+            if (fs.existsSync(白绝)) { fs.rmSync(白绝, { recursive: true, force: true }); 删白++ }
+          }
+          try { fs.rmSync(档绝, { force: true }) } catch { /* 团档删除异常由外层 catch 报 */ }
+          // ④ 缓存失效（loadTeam＋团根集）
+          invalidateTeamCache()
+          团根集缓存 = null; 团根集缓存刻 = 0
+          // 批23（20号·F4）：删团审计补甲账（当前团账）——留痕四要素·audit 第四参缺省＝当前团取()＋团根取()
+          audit('删除团队', '团名：' + 团名 + ' ｜ 快照：' + 快照目录 + ' ｜ 操作者：' + (面板态 ? '用户（经面板）' : (check.identity?.name || '总指挥')))
+          // ⑤ 白名单外提示（未动清单）
+          const 保留清单 = []
+          try { for (const f of fs.readdirSync(目标根)) { if (!白名单目录.includes(f) && f !== '.DS_Store') 保留清单.push(f) } } catch { /* 根不可读＝不提示 */ }
+          return '✅ 已删除团队：' + 团名 + '（白名单目录清 ' + 删白 + ' 个·快照 ' + 快照目录 + '·台账已记）' + (保留清单.length ? '\n⚠️ 白名单外保留（未动）：' + 保留清单.join('、') + '——人工确认后自行清理。' : '')
+        } catch (e) {
+          return '🐟 删除失败：' + (e?.message ?? String(e)) + '\n下一步：报总指挥核对（快照/台账已落则人工续清）。'
+        }
+      }
+    }
     // F 统一错误处理：所有工具 execute 包 guard，异常转可读中文
-    return [readBoard, claimTask, writeReceipt, assignTask, callMeeting, meetingRecord, meetingSummarize, meetingSpeak, resetIdentity, editTask, getOpeningPrompt, editMember, scanBoard, searchArchive, exportSanitized, leaderAbsence, switchTeam, createTeam]
+    return [readBoard, claimTask, writeReceipt, assignTask, callMeeting, meetingRecord, meetingSummarize, meetingSpeak, resetIdentity, editTask, getOpeningPrompt, editMember, scanBoard, searchArchive, exportSanitized, leaderAbsence, switchTeam, createTeam, deleteTeam]
       .map(def => ({ ...def, execute: guard(def.execute) }))
   }
 }

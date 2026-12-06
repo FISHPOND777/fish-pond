@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Fish Pond",
-    "description": "Team-collaboration plugin for DSH: turn multiple AI chat windows into one disciplined team — report-in identities, task board with dispatch and receipts, one-click meetings, and a command panel (member map, member/task editing, one-click opening-prompt copy, multi-team switching). The plugin is the shell; the team is the configuration.",
+    "description": "Same windows, one team: Fish Pond gives every window a seat, every task a receipt, and every meeting a final say — paste the opening prompt into a new window, report in, and pick up right where the old window left off. The plugin is the shell; the team is the configuration.\nFound a bug or have an idea? Email 3446159@qq.com.",
     "detail": "docs/DETAIL.md"
   }
 }

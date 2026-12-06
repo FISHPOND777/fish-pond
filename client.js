@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
 .fp-logoSm{width:14px;height:14px;object-fit:contain;display:block;flex:none}
 .fp-panel{z-index:100;box-sizing:border-box;width:min(620px,100vw - 32px);max-height:min(760px,calc(100vh - 32px));--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);--fp-font-title:"Songti SC","STSong","Noto Serif CJK SC","Source Han Serif SC",serif;--fp-font-body:"Kaiti SC","STKaiti","KaiTi","DFKai-SB",serif;box-shadow:var(--dsw-elevation-prominent);border:0;border-radius:12px;flex-direction:column;padding:0;display:flex;position:fixed;overflow:hidden;color:var(--dsw-alias-label-primary);font-size:13px;font-family:var(--fp-font-body);line-height:1.7}
 .fp-panel:before{content:"";z-index:-1;background:var(--dsw-specific-menu);backdrop-filter:var(--dsw-menu-backdrop-filter);border-radius:12px;position:absolute;inset:0}
-.fp-header{align-items:center;gap:8px;padding:12px 14px 10px;display:flex;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none}
+.fp-header{align-items:center;gap:8px;padding:12px 14px 8px;display:flex;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;flex-wrap:wrap}
 .fp-health{padding:6px 14px;font-size:12px;line-height:1.5;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none}
 .fp-healthOk{color:var(--dsw-alias-text-l2)}
 .fp-healthWarn{color:#b8860b}
@@ -44,7 +44,7 @@ window.__ModuleLoader__.load({
 .fp-title{font-size:14px;font-weight:700;font-family:var(--fp-font-title);display:inline-flex;align-items:center;gap:6px;min-width:0}
 .fp-logo{width:16px;height:16px;object-fit:contain;display:block;flex:none}
 .fp-titleText{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.fp-teamSelect{margin-left:auto;max-width:160px}
+.fp-teamSelect{margin-left:auto;max-width:160px;min-width:90px}
 .fp-body{flex:auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:14px;scrollbar-gutter:stable}
 .fp-iconBtn{cursor:pointer;background:0 0;border:0;border-radius:6px;color:var(--dsw-alias-label-tertiary);width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;flex:none;transition:color .12s,background .12s}
 .fp-iconBtn:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
@@ -84,13 +84,21 @@ window.__ModuleLoader__.load({
 .fp-dotOff{background:var(--dsw-alias-label-caption)}
 .fp-statusText{font-size:11px;color:var(--dsw-alias-label-tertiary);white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
 .fp-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px}
-.fp-btn{cursor:pointer;border:0;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:5px;font:inherit;transition:background .12s,opacity .12s;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.fp-btn{cursor:pointer;border:0;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:5px;font:inherit;transition:background .12s,opacity .12s;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);flex:none;white-space:nowrap}
 .fp-btn:hover{background:var(--dsw-alias-border-l1)}
 .fp-btn:disabled{cursor:not-allowed;opacity:.45}
 .fp-btnPrimary{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 62%,#000);color:#fff;box-shadow:0 1px 0 rgba(255,255,255,.16) inset,0 2px 5px rgba(0,0,0,.30)}
 .fp-btnPrimary:hover{background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 85%,#000);box-shadow:0 1px 0 rgba(255,255,255,.12) inset,0 3px 7px rgba(0,0,0,.32)}
 .fp-btnDanger{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 14%,transparent);color:var(--dsw-alias-state-error-primary)}
 .fp-btnDanger:hover{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 24%,transparent)}
+/* 批23（22号·F2）：删团两步自绘模态（去 window.prompt 依赖·DSH Web GUI 拦 prompt） */
+.fp-dltMsk{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:9999}
+/* 批23（25号·F2-V）：主题变量显式兜底深底白字（对比度≥4.5:1）·变量缺失不再白底浅字 */
+.fp-dltBox{background:var(--dsw-alias-bg-base,#1e2634);color:var(--dsw-alias-label-primary,#e8edf2);border-radius:8px;padding:16px;width:min(420px,90vw);box-shadow:0 8px 32px rgba(0,0,0,.25)}
+.fp-dltBox h4{margin:0 0 8px;font-size:14px}
+.fp-dltInp{width:100%;box-sizing:border-box;padding:8px;margin:4px 0 12px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-primary,#12181f);color:var(--dsw-alias-label-primary,#e8edf2)}
+.fp-dltHint{font-size:12px;color:var(--dsw-alias-state-error-primary,#ff6b6b);margin:0 0 4px}
+.fp-dltBtns{display:flex;justify-content:flex-end;gap:8px}
 .fp-btnGhost{background:0 0;color:var(--dsw-alias-label-secondary)}
 .fp-btnGhost:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .fp-orderList{display:flex;flex-direction:column;gap:7px}
@@ -113,7 +121,7 @@ window.__ModuleLoader__.load({
 .fp-error{display:flex;align-items:flex-start;gap:7px;padding:9px 12px;border-radius:8px;font-size:12px;background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent);color:var(--dsw-alias-state-error-primary);margin:0 0 12px;white-space:pre-wrap;word-break:break-word}
 .fp-footer{flex:none;padding:8px 14px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;color:var(--dsw-alias-label-caption);display:flex;align-items:center;gap:6px}
 .fp-overlay{position:fixed;inset:0;z-index:200;background:color-mix(in srgb,#000 45%,transparent);display:flex;align-items:center;justify-content:center;padding:20px}
-.fp-modal{box-sizing:border-box;width:min(480px,100%);max-height:calc(100vh - 40px);overflow-y:auto;background:var(--dsw-alias-bg-base);border-radius:12px;box-shadow:var(--dsw-elevation-prominent);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);padding:18px;display:flex;flex-direction:column;gap:12px;color:var(--dsw-alias-label-primary)}
+.fp-modal{box-sizing:border-box;width:min(480px,100%);max-height:calc(100vh - 40px);overflow-y:auto;background:var(--dsw-alias-bg-base,#1e2634);border-radius:12px;box-shadow:var(--dsw-elevation-prominent);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);padding:18px;display:flex;flex-direction:column;gap:12px;color:var(--dsw-alias-label-primary,#e8edf2)}
 .fp-modalTitle{font-size:15px;font-weight:700;font-family:var(--fp-font-title);display:flex;align-items:center;gap:8px;margin:0}
 .fp-modalSub{font-size:12px;color:var(--dsw-alias-label-tertiary);margin:-6px 0 0}
 .fp-field{display:flex;flex-direction:column;gap:5px}
@@ -201,7 +209,7 @@ window.__ModuleLoader__.load({
       // 新态插在在线判定后、offlineSub 前（statusKey 链 4→5）；live 归档窗经 archivedIdentities、重启后离线归档落盘窗经 archivedTargetNames 两路归入。
       archivedOffline: '离线（已归档）',
       archivedOfflineHint: '窗口被用户归档＝暂停成员活动（算退出团）；取消归档即归队·不需重新报到',
-      archiveAwareOff: '归档判定未启用',
+      archiveAwareOff: '归档感知回退：本机未注入 workspaceRegistry·以回退态运行',
       archiveAwareOffHint: '归档判定暂时没开（系统少一个服务）：这期间归档窗先当在线算。等服务就绪，点⟳刷新。',
       windows: '{n} 窗',
       windowsHint: '她当前在 {n} 个窗口在线报到（接续新窗口是允许的）',
@@ -224,6 +232,20 @@ window.__ModuleLoader__.load({
       ctPlaceholderName: '例如：鱼塘插件开发团',
       ctPlaceholderPath: '例如：/Users/你的名字/Documents/鱼塘/团队一',
       ctPlaceholderMembers: '例如：鱼三、鱼四（可留空）',
+      switchTeamShort: '切团',
+      switchTeamHint: '把当前干活的团切到所选团（全局生效·需二次确认）。',
+      switchTeamConfirm: '确定把当前团切到「{n}」吗？这是用户级操作：全插件切到新团，其他窗口按新团校验身份；目标团已存在才会成功。',
+      switchTeamBusy: '切团中…',
+      // 批22（10号·0.8.6 删除团）：面板删团按钮＋二次确认（警示＋打字确认）＋busy 文案
+      deleteTeamShort: '删除团',
+      deleteTeamHint: '删除所选团队（破坏性·不可恢复·删前自动快照留档）。',
+      deleteTeamWarn: '⚠️ 删团不可逆：确定删除「{n}」吗？将删前自动快照留档（删团快照目录）并写删团台账；当前团/最后一团不能删。',
+      deleteTeamInput: '请输入团名',
+      deleteTeamBusy: '删除中…',
+      // 批23（22号·F2）：自绘模态两步（去 window.prompt 依赖）
+      dltStep: '删除后无法恢复。请在下方完整输入团队名以确认：',
+      dltCancel: '取消',
+      dltOk: '确认删除',
       orderHint: '点这条可以编辑任务或改派给别人',
       addMember: '＋ 加成员',
       addMemberHint: '加完让她在新窗口第一句说「名字＋报到」即可开工',
@@ -864,6 +886,10 @@ window.__ModuleLoader__.load({
     // ============ 面板主体 ============
     function PanelBody({ data, loading, error, team, setTeam, reload, t, onToast }) {
       const [modal, setModal] = useState(null) // {type, ...}
+      // 批23（22号·F2）：删团两步自绘模态状态（'input' 时显输入框·目标团名在 dltName 旁缓存）
+      const [dlt, setDlt] = useState(null)
+      const [dltName, setDltName] = useState('')
+      const [dltTarget, setDltTarget] = useState('')
       const [busy, setBusy] = useState(false)
       const editable = !!(data && data.editable)
       const members = (data && data.members) || []
@@ -915,9 +941,38 @@ window.__ModuleLoader__.load({
           'aria-label': t('team'), title: t('teamStarHint'),
           onChange: e => setTeam(e.target.value)
         }, data.teams.map(tm => h('option', { value: tm, key: tm }, tm + (tm === data.activeTeam ? ' ★' : '')))) : null,
-        h('button', { type: 'button', className: 'fp-iconBtn', key: 'rf', title: t('refresh') + ' · ' + t('refreshHint'), 'aria-label': t('refresh'), onClick: reload }, '⟳'),
-        // 注入可见化：workspaceRegistry 缺失（archiveAware=false）→头部小字提示归档判定未启用（静默失效可见化·不触矩阵 CSS）。
-        data && data.archiveAware === false ? h('span', { key: 'aw', title: t('archiveAwareOffHint'), style: { fontSize: '11px', flex: 'none', opacity: 0.75 } }, '⚠️ ' + t('archiveAwareOff')) : null
+        // 批20（29号·项5·R5）：真切团按钮——查看切换只是「看」，点「切团」才真正切（二次确认＋confirm:true 走 viaPanel 通道）。
+        // 批22（16号·主人12:29三纠）：切团按钮保持头部原位不动·仅刷新按钮移至其正下方（绝对定位悬浮·不占流位）。
+        h('div', { key: 'swtCol', style: { position: 'relative', display: 'inline-flex', flex: 'none' } }, [
+          data && data.teams && data.teams.length > 0 ? h('button', {
+            type: 'button', className: 'fp-btn fp-btnSmall', key: 'swt', title: t('switchTeamHint'),
+            disabled: busy || !(team || (data && data.activeTeam)) || (team || (data && data.activeTeam)) === (data && data.activeTeam),
+            onClick: () => {
+              const 目标 = team || (data && data.activeTeam) || ''
+              if (!目标 || 目标 === (data && data.activeTeam)) return
+              if (window.confirm(fmt(t('switchTeamConfirm'), { n: 目标 }))) runAction('switch_team', { teamName: 目标, confirm: true }, t('switchTeamBusy'))
+            }
+          }, t('switchTeamShort')) : null,
+          h('button', {
+            type: 'button', className: 'fp-iconBtn', key: 'rf', title: t('refresh') + ' · ' + t('refreshHint'), 'aria-label': t('refresh'), onClick: reload,
+            style: { position: 'absolute', top: '100%', marginTop: '6px', left: '50%', transform: 'translateX(-50%)' }
+          }, '⟳')
+        ]),
+        // 批22（16号·0.8.6 追加·主人12:21再纠）：删团按钮移回头部（不入创建团队框）·独立成行（头部最后·换行至第二行）·仅水平后移 13px＝左边缘与下方创建团队按钮左边缘同竖线（头padding14＋13＝框border3＋padding10＋体padding14）·fp-btn级同宽高（minWidth 96px居中）·danger色·二次确认零改。
+        data && data.teams && data.teams.length > 1 ? h('div', { key: 'dltRow', style: { width: '100%', paddingLeft: '13px', display: 'flex', alignItems: 'center', gap: '8px' } }, [
+          h('button', {
+            type: 'button', className: 'fp-btn fp-btnDanger', style: { minWidth: '96px', justifyContent: 'center' }, title: t('deleteTeamHint'),
+            disabled: busy || !(team || (data && data.activeTeam)) || (team || (data && data.activeTeam)) === (data && data.activeTeam),
+            onClick: () => {
+              const 目标 = team || (data && data.activeTeam) || ''
+              if (!目标 || 目标 === (data && data.activeTeam)) return
+              // 批23（22号·F2）：第一步 confirm 警示＋第二步自绘输入模态（去 window.prompt 依赖·DSH Web GUI 拦 prompt）
+              if (window.confirm(fmt(t('deleteTeamWarn'), { n: 目标 }))) { setDltName(''); setDltTarget(目标); setDlt('input') }
+            }
+          }, t('deleteTeamShort'))
+        ]) : null,
+        // 批23（23号·F6）两态显式化：注入成功显「归档判定已就绪」·未注入/失败显回退话术（不静默·不误导）。
+        data && data.archiveAware === true ? h('span', { key: 'aw', title: '归档判定已就绪（workspaceRegistry 注入成功·归档窗派单/开会/复审自动跳过）', style: { fontSize: '11px', flex: 'none', opacity: 0.75 } }, '✅ 归档判定已就绪') : data && data.archiveAware === false ? h('span', { key: 'aw', title: t('archiveAwareOffHint'), style: { fontSize: '11px', flex: 'none', opacity: 0.75 } }, '⚠️ ' + t('archiveAwareOff')) : null
       ])
 
       let body
@@ -936,7 +991,7 @@ window.__ModuleLoader__.load({
         body = h(React.Fragment, null, [
           h('div', { className: 'fp-createTeam', key: 'ct' }, [
             无团 ? h('div', { className: 'fp-guideText', key: 'cth' }, '🏗️ ' + t('createTeamHint')) : null,
-            !showCt ? h('button', { type: 'button', className: 'fp-btn fp-btnPrimary', key: 'ctb', onClick: () => setShowCt(true) }, 无团 ? t('createTeam') : t('ctSubmit')) : null,
+            !showCt ? h('button', { type: 'button', className: 'fp-btn fp-btnPrimary', style: { minWidth: '96px', justifyContent: 'center' }, key: 'ctb', onClick: () => setShowCt(true) }, 无团 ? t('createTeam') : t('ctSubmit')) : null,
             showCt ? h(React.Fragment, { key: 'ctf' }, [
               h('div', { className: 'fp-ctRow', key: 'r1' }, [
                 h('span', { className: 'fp-ctLabel', key: 'l1' }, t('ctName')),
@@ -1044,7 +1099,21 @@ window.__ModuleLoader__.load({
         header,
         h('div', { className: 'fp-body', key: 'bd' }, body),
         h('div', { className: 'fp-footer', key: 'ft' }, [h('img', { className: 'fp-logo', src: FP_LOGO_48, alt: '', key: 'lg' }), t('footerHint'), data ? (data.taskBoardPath || '') : '']),
-        modalEl ? h(React.Fragment, { key: 'modal' }, modalEl) : null
+        modalEl ? h(React.Fragment, { key: 'modal' }, modalEl) : null,
+        // 批23（22号·F2）：删团两步自绘模态（去 window.prompt 依赖·第二步内嵌输入·confirmName 传服务端双校验）
+        dlt === 'input' ? h('div', { key: 'dlt', className: 'fp-dltMsk', onPointerDown: (e) => { if (e.target === e.currentTarget && !busy) setDlt(null) } }, [
+          h('div', { className: 'fp-dltBox' }, [
+            h('h4', { key: 't' }, fmt(t('deleteTeamWarn'), { n: dltTarget })),
+            h('div', { key: 's', style: { fontSize: '12px', opacity: 0.8, margin: '0 0 8px' } }, t('dltStep')),
+            h('input', { key: 'i', className: 'fp-dltInp', autoFocus: true, value: dltName, placeholder: t('deleteTeamInput'), onChange: (e) => setDltName(e.target.value) }),
+            // 批23（25号·F2-V）：禁用态显式说明（团名不一致时确认删除不可点·原因可见）
+            dltName.trim() !== dltTarget ? h('div', { key: 'h', className: 'fp-dltHint' }, '🚫 团名不一致·按钮不可点') : null,
+            h('div', { key: 'b', className: 'fp-dltBtns' }, [
+              h('button', { type: 'button', className: 'fp-btn', key: 'c', disabled: busy, onClick: () => { if (!busy) setDlt(null) } }, t('dltCancel')),
+              h('button', { type: 'button', className: 'fp-btn fp-btnDanger', key: 'o', title: dltName.trim() !== dltTarget ? '团名不一致·按钮不可点' : '', disabled: busy || dltName.trim() !== dltTarget, onClick: () => { if (busy || dltName.trim() !== dltTarget) return; setDlt(null); runAction('delete_team', { teamName: dltTarget, confirm: true, confirmName: dltName.trim() }, t('deleteTeamBusy')) } }, t('dltOk'))
+            ])
+          ])
+        ]) : null
       ])
     }
 

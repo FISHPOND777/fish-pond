@@ -40,7 +40,11 @@ const ACTION_TOOLS = Object.freeze({
   edit_member: 'pond_edit_member',
   edit_task: 'pond_edit_task',
   get_opening_prompt: 'pond_get_opening_prompt',
-  create_team: 'pond_create_team'
+  create_team: 'pond_create_team',
+  // 批20（29号·项5·R5）：面板真切团入口——复用 pond_switch_team（PANEL_CALLER viaPanel＝用户操作面板＝用户明示·confirm 由面板二次确认后传 true）。
+  switch_team: 'pond_switch_team',
+  // 批22（10号·0.8.6 删除团）：面板删团入口——复用 pond_delete_team（打字确认后传 confirm:true·面板不可绕过 confirm）。
+  delete_team: 'pond_delete_team'
 })
 
 function jsonResponse(obj, status = 200) {
