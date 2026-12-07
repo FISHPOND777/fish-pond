@@ -21,6 +21,8 @@ import { randomUUID, createHash } from 'node:crypto'
 import { execSync } from 'node:child_process'
 // FP-06b 面板数据桥（Host 侧独立模块）：可选注入 connection 注册 /api 只读数据＋编辑路由，缺失静默降级
 import { registerPanelServer } from './panel-server.js'
+let identityCtxWarned = false // P2-010（rc.5）：身份上下文注册失败同 boot 只提示一次，多窗 install 不刷屏
+let 面板桥Warned = false // 补项甲②：面板数据桥注册失败同 boot 只提示一次
 
 export const name = 'fish-pond'
 
@@ -497,7 +499,8 @@ export function apply(ctx, config = {}) {
   //   切团＝写 teamsDir/当前团.json（批19 指针迁注册区）；当前团取() 优先读该件·兜底 config.activeTeam（批19 双位：新位优先→老位兜底→config）＋invalidateTeamCache＝显式重载（冷生效·不自动热）。
   // 路径兜底：配置缺失时兜底到通用默认目录/团队（os.homedir 自动适配用户名）；自定义团可在用户 profile 加 fish-pond config override
   // P0-4 批12：默认 config 清空（发布形态不写测试机路径）；未配 config 即默认池（G7 无团写拒＋引导建团）。
-  const pondRoot = config.pondRoot || ''
+  // R1（P1-008）：空配置时兜底通用默认目录（os.homedir 适配用户名·不写死测试机路径），首启无团队时建团才有落点。
+  const pondRoot = config.pondRoot || path.join(os.homedir(), 'Desktop', '鱼塘')
   const teamsDir = config.teamsDir || (pondRoot ? path.join(pondRoot, '团队配置') : '')
   const activeTeam = config.activeTeam || ''
   // P0-2（V3步5）：默认池归属确认标志——探测复用 config 现状（不重复造、不硬拦、不自动切换）；走默认池时经 hints 通道注入确认话术（panelState.teamHint）。
@@ -982,6 +985,16 @@ function audit(action, detail, 团, 根) {
     } catch (e) {
       return '\n⚠️ 审计留痕失败（操作本身已成功）：' + (e?.message ?? String(e)) + '\n下一步：报总指挥检查状态目录是否可写。'
     }
+  }
+
+  // rc.5（批27 清零·首报审计两态）：该团该窗键「首次/补绑」写一行「报到」；已写过则不再写（防重复刷屏）。
+  function 首报补绑审计(wk, member, record) {
+    if (!wk) return
+    try {
+      const raw = readText(auditFile()) || ''
+      if (raw.split('\n').some(l => l.includes('｜ 报到 ｜') && l.includes('窗键：' + wk))) return
+      auditSafe('报到', '窗口：' + (record.state.targetName ?? '（未知）') + ' ｜ 成员：' + member.name + '（' + member.memberId + '）｜ 窗键：' + wk + ' ｜ 首次锁定（补绑·同名幂等）')
+    } catch { /* 审计失败不阻断报到 */ }
   }
 
   // P2-8 身份续用审计：重启后沿用旧身份锁（锁文件 mtime 早于本次启动时刻）→ 启动后首操作时审计一次（不刷新不改归属）。
@@ -2319,8 +2332,25 @@ function audit(action, detail, 团, 根) {
     try { scanBase = fs.readFileSync(scanStateFile(), 'utf8') } catch { scanBase = null }
     // 组2⑧ 轮次双保险：记录本次扫板轮次。同一轮内同一单只补投一次（板面重复块/并发写时防重复刷屏）；
     // 轮次随 lastScan 一起持久化（dryRun 不推进，不误伤演练）。
-    const scanRound = (Number.isFinite(state.roundCounter) ? state.roundCounter : 0) + 1
+    // P2-009（rc2）：重启不继承补投账——状态账记 bootId，新 boot 清零宽限/冷却/上限计数；
+    // 同 boot 30s 内多轮扫板合并为同一轮（b），防防抖多扫把宽限按次累计耗尽。
+    const 旧bootId = state.bootId
+    const 同boot合并 = 旧bootId === bootId && Number.isFinite(state.lastScanAt) && Date.now() - state.lastScanAt < 30000
+    if (旧bootId !== bootId) {
+      for (const o of Object.values(state.orders)) {
+        if (!o || typeof o !== 'object') continue
+        delete o.graceCount
+        delete o.lastGraceAt
+        delete o.repostCount
+        delete o.lastRepostAt
+        delete o.lastRepostRound
+        delete o.claimedRepostCount
+      }
+      state.bootId = bootId
+    }
+    const scanRound = 同boot合并 ? (Number.isFinite(state.roundCounter) ? state.roundCounter : 0) : (Number.isFinite(state.roundCounter) ? state.roundCounter : 0) + 1
     state.roundCounter = scanRound
+    state.lastScanAt = Date.now()
     const now = Date.now()
     const cooldownMs = Math.max(0, scanCooldownMinutes) * 60000
     const triggerLabel = TRIGGER_LABEL[trigger] || trigger
@@ -2357,7 +2387,7 @@ function audit(action, detail, 团, 根) {
         // P2-6 C4 宽限归并：状态账累计宽限次数·≥2次→归「未报到」类提示（审计「宽限累计N·转未报到」）·不再无限宽限
         const 宽次 = (prev?.graceCount ?? 0) + 1
         state.orders[b.id] = { ...(prev ?? {}), graceCount: 宽次, lastGraceAt: now }
-        if (宽次 >= 2) { report.graceExhausted.push(b.id); try { auditSafe('宽限累计', '工单 ' + b.id + ' ｜ 宽限累计' + 宽次 + '·转未报到（不再补投·防无限宽限）') } catch { /* 审计失败不影响扫板 */ } continue }
+        if (宽次 >= 2 && !claimed) { report.graceExhausted.push(b.id); try { auditSafe('宽限累计', '工单 ' + b.id + ' ｜ 宽限累计' + 宽次 + '·转未报到（不再补投·防无限宽限）') } catch { /* 审计失败不影响扫板 */ } continue }
         report.skippedGrace.push(b.id)
         continue
       }
@@ -2368,13 +2398,15 @@ function audit(action, detail, 团, 根) {
         // P2-6 C4 宽限归并：lastEventAt 缺失/宽限内同样累计·≥2次归「未报到」
         const 宽次 = (prev?.graceCount ?? 0) + 1
         state.orders[b.id] = { ...(prev ?? {}), graceCount: 宽次, lastGraceAt: now }
-        if (宽次 >= 2) { report.graceExhausted.push(b.id); try { auditSafe('宽限累计', '工单 ' + b.id + ' ｜ 宽限累计' + 宽次 + '·转未报到（不再补投·防无限宽限）') } catch { /* 审计失败不影响扫板 */ } continue }
+        if (宽次 >= 2 && !claimed) { report.graceExhausted.push(b.id); try { auditSafe('宽限累计', '工单 ' + b.id + ' ｜ 宽限累计' + 宽次 + '·转未报到（不再补投·防无限宽限）') } catch { /* 审计失败不影响扫板 */ } continue }
         report.skippedGrace.push(b.id)
         continue
       }
       // FP-28 ⑥ 次数上限静音：同一工单补投达上限后工单级静音（防轰炸）；打回时清零重进循环。
+      // P2-009 d（rc2）：已认领进度提醒与未认领补投分开计数（各受 scanRepostLimit 上限·互不挤占）。
       const repostLimit = Math.max(0, scanRepostLimit)
-      if (repostLimit > 0 && (prev?.repostCount ?? 0) >= repostLimit) {
+      const 补投计数键 = claimed ? 'claimedRepostCount' : 'repostCount'
+      if (repostLimit > 0 && (prev?.[补投计数键] ?? 0) >= repostLimit) {
         report.skippedMuted.push(b.id)
         continue
       }
@@ -2513,7 +2545,7 @@ function audit(action, detail, 团, 根) {
         continue
       }
       const count = (prev?.count ?? 0) + 1
-      const repostCount = (prev?.repostCount ?? 0) + 1 // FP-28 ⑥ 次数上限计数（打回时清零重进）
+      const repostCount = (prev?.[补投计数键] ?? 0) + 1 // P2-009 d：按已认领/未认领分键计数（打回时清零重进）
       // 留痕①：工单块内补投行（原位替换，多次补投不堆叠）
       const markLine = '- 扫板补投：' + stamp().full + '（' + triggerLabel + '，第' + count + '次' + (usedFollowup ? '，直接唤醒' : '') + '）→ ' + okTargets.join('、')
       patches.push({ id: b.id, markLine })
@@ -2523,7 +2555,7 @@ function audit(action, detail, 团, 根) {
         lastRepostAt: now,
         lastRepostRound: scanRound,
         count,
-        repostCount,
+        [补投计数键]: repostCount,
         // FP-03 问题6：定案②A 要求「一并记归档状态/时刻」（与派单侧 ⑥b archivedCheckedAt 同构）——
         // 原来扫板补投只记 targets，事后查不到当时被派单人窗口是否处归档态、什么时候查的。
         archiveCheckedAt: stamp().full,
@@ -2849,6 +2881,9 @@ function audit(action, detail, 团, 根) {
     const panelToolMap = Object.fromEntries(defineTools(null, panelState).map(t => [t.name, t]))
     registerPanelServer(ctx, {
       pondRoot, teamsDir, activeTeam,
+      // R1（P1-010）：面板取「运行时当前团」的 getter——切/建/删团后 activeTeam 常量不再更新，面板一律用它。
+      activeTeamGet: 当前团取,
+      configActiveTeam: activeTeam,
       allTeamNames, validateTeam, readText,
       allOrderBlocks, assigneeOf, orderStatus, isClosed,
       leaderName,
@@ -2865,7 +2900,11 @@ function audit(action, detail, 团, 根) {
       tools: panelToolMap
     })
   } catch (e) {
-    console.error('[fish-pond] 面板数据桥注册失败（不影响窗口工具）：', e?.message ?? e)
+    // 补项甲②（降噪）：同 boot 只提示一次，多窗 install 各失败一次不刷屏
+    if (!面板桥Warned) {
+      面板桥Warned = true
+      console.error('[fish-pond] 面板数据桥注册失败（本 boot 仅提示一次；不影响窗口工具）：', e?.message ?? e)
+    }
   }
 
   // 报到口令：顶层订阅 agent/pre-step（官方 client-ui-forge 同款写法），按 agent 查安装记录
@@ -2963,6 +3002,12 @@ function audit(action, detail, 团, 根) {
                 current = findMemberById(team, persisted.memberId) ?? findMember(team, persisted.name) ?? { memberId: persisted.memberId, name: persisted.name }
               }
             }
+            // P1-009：在册谓词——旧身份（内存或持久化）须在「当前团」成员表在册才认锁；memberId 优先、name 兜底。
+            // 切团/删团后旧身份不在当前团→不认锁放行（内存不清·本团无覆盖时切回自动恢复）；批15修1 语义保持。
+            if (current) {
+              const 在册 = findMemberById(team, current.memberId) ?? (current.memberId ? undefined : findMember(team, current.name))
+              if (!在册) current = null
+            }
             if (current && current.memberId === member.memberId) {
               // B 同名幂等（以 memberId 判定：用户改名后用新名报到，查到同 id 算同名，改名不断锁）
               record.state.identity = member
@@ -2985,6 +3030,8 @@ function audit(action, detail, 团, 根) {
                   if (r && r.rejected) record.state.saveRejectHint = r.hint
                 }
               }
+              // rc.5 首报审计两态：同名幂等/盘上 stale 匹配也可能是「该团该窗键首报」——补一行审计（已存在则跳过）
+              首报补绑审计(wk, member, record)
               // O3 幂等短路：身份未变，不重复接管其他窗（不产生多余让渡留痕）；确认感已由上方 restoreHint 提供
               break
             }
@@ -3010,7 +3057,7 @@ function audit(action, detail, 团, 根) {
             //   独立窗也写——真串台恰发生在独立窗（落盘零痕迹）·补重启后仍可追溯的落盘取证。写的是 审计日志.md，
             //   绝不写 窗口身份.json（FP-11 功能语义照旧·独立窗身份不落盘）；只记 窗口标识＋成员名＋memberId（时间由 audit 行首 stamp 提供）·绝不记凭据。
             //   审计失败不阻断报到（auditSafe 兜底）。
-            auditSafe('报到', '窗口：' + (record.state.targetName ?? '（未知）') + ' ｜ 成员：' + member.name + '（' + member.memberId + '）｜ ' + (wk && record.state.saveRejectHint ? '报到未落盘（身份拒写）' : '首次锁定'))
+            auditSafe('报到', '窗口：' + (record.state.targetName ?? '（未知）') + ' ｜ 成员：' + member.name + '（' + member.memberId + '）｜ 窗键：' + (wk || '—') + ' ｜ ' + (wk && record.state.saveRejectHint ? '报到未落盘（身份拒写）' : '首次锁定'))
             const taken = takeoverOtherWindows(member, payload.agent)
             if (taken.length) record.state.takeoverHint = newWindowTakeoverHint(taken, member)
             break // 找到最近一条有效报到即止
@@ -3120,7 +3167,11 @@ function audit(action, detail, 团, 根) {
         }
       }))
     } catch (e) {
-      console.error('[fish-pond] 身份上下文注册失败：', e?.message ?? e)
+      // P2-010（rc.5）：同 boot 只告警一次（多窗 install 各失败一次不刷屏）；web 宿主 order 缺失属宿主能力，工具/板不受影响
+      if (!identityCtxWarned) {
+        identityCtxWarned = true
+        console.warn('[fish-pond] 身份上下文注册失败（本 boot 仅提示一次；工具/板不受影响）：', e?.message ?? e)
+      }
     }
 
     // ② 鱼塘协作规则（B 话术称谓动态化：从配置取总指挥名；安装时快照，换团重启生效，与 activeTeam 语义一致）
@@ -3486,6 +3537,15 @@ function audit(action, detail, 团, 根) {
         }
         const finalStatus = sanitizeBoardField(status || ORDER_STATUSES.COMPLETED)
         const finalReceipt = String(receipt).replace(/\n+/g, ' ')
+        // rc.5 回执闸（批27 清零）：①纯占位/过短拒；②单行 >300B 拒（内容块可长，仅单行闸；落板仍单行）
+        const 回执净 = finalReceipt.replace(/\s+/g, '')
+        if (回执净.length < 3 || /^(?:done|ok|finished|完成了|已完成|做完了|已做|好的|收到)$/i.test(回执净)) {
+          return '🐟 回执被拒：内容过短或纯占位（去空白后 <3 字，如「完成了」「已做」「ok」「done」）。\n下一步：按三段式重写——【结果】做了什么＋【数据/文件】证据路径与数字＋【一句话结论】。'
+        }
+        const 超长行 = String(receipt).split(/\r?\n/).map(x => x.trim()).filter(Boolean).find(x => Buffer.byteLength(x, 'utf8') > 300)
+        if (超长行) {
+          return '🐟 回执被拒：单行超过 300B（板行预检闸·单行上限 300 字节，内容块可长、仅单行闸）。\n下一步：把这一行拆成多行短句后重提（长过程放证据文件，回执给路径与数字）。'
+        }
         // ⑨ 留痕三要素校验（FP-22）：回执正文是留痕写入，落板前统一过闸（成员名在团＋时刻可解析＋正文非空）。
         // 成员名/时刻在工具入口已被 requireIdentity 与 stamp() 内建保证，此处为统一闸口防线（外部不可触发）；
         // U+FFFD 由 writeText 层闸口拦截，此处不重复查。任何工具不得另起炉灶（宪法草案 v0.1 第 3 条）。
@@ -5349,6 +5409,7 @@ function audit(action, detail, 团, 根) {
                 delete st.orders[workOrderId].lastRepostAt
                 delete st.orders[workOrderId].lastRepostRound
                 delete st.orders[workOrderId].repostCount
+                delete st.orders[workOrderId].claimedRepostCount
                 st.orders[workOrderId].lastEventAt = Date.now()
                 saveScanState(st)
               }
@@ -5442,6 +5503,7 @@ function audit(action, detail, 团, 根) {
               delete st.orders[workOrderId].lastRepostAt
               delete st.orders[workOrderId].lastRepostRound
               delete st.orders[workOrderId].repostCount
+              delete st.orders[workOrderId].claimedRepostCount
               st.orders[workOrderId].lastEventAt = Date.now()
               saveScanState(st)
             } catch (e) {
@@ -6016,7 +6078,10 @@ function audit(action, detail, 团, 根) {
         const 板目 = path.dirname(板绝)
         const 锚路 = path.join(板目, '锚索引.md')
         const 锚文 = readText(锚路)
-        if (锚文 === null) return '🐟 查不了：锚索引读不到（' + 锚路 + '）。\n下一步：核对锚索引是否在任务板同目录；反复失败报总指挥。'
+        if (锚文 === null) {
+          // P2-013（rc.4）：锚索引缺失＝尚未积累锚，不是故障——降级为不打扰提示（本功能需两个锚批号）。
+          return '🐟 未缺位（不打扰）：尚未积累锚——未生成 锚索引.md（' + 锚路 + '）。\n本功能需两个锚批号才能判「连续两批」；建团时生成锚索引、首次滚行归档后带出，之后可用。\n下一步：无需处理；有锚后再查即可。'
+        }
         const 批序 = [...new Set([...锚文.matchAll(/【锚:\d{8}-\d{3}】\s*批(\d{3})/g)].map(m => Number(m[1])))].sort((a, b) => a - b)
         if (批序.length < 2) return '🐟 查不了：锚批号不足两个（现 ' + 批序.length + ' 个），无法判「连续两批」。\n下一步：等积累两批后再查。'
         const 近两 = 批序.slice(-2)
@@ -6124,6 +6189,11 @@ function audit(action, detail, 团, 根) {
         const 名 = 名原.trim()
         if (名原 !== 名) return '🐟 建团失败：团队名首尾不能有空格。\n下一步：去掉首尾空格再建（或换不带首尾空格的团队名）。'
         const 面板态 = !!(check.identity && check.identity.viaPanel === true)
+        // P1-012（rc.4）：建团是总指挥级操作——非面板直调须总指挥；面板向导＝用户亲自操作，保持可用。
+        if (!面板态) {
+          const 指挥 = requireLeader(override)
+          if (指挥.error) return 指挥.error
+        }
         const 成员表0 = Array.isArray(members) ? members.map(m => String(m).trim()).filter(Boolean) : []
         if (面板态 && 成员表0.length === 0) return '🐟 成员名必填：至少一位（首位任团长）。\n下一步：填成员名再建（面板建团·首位自动任团长·总指挥·逗号分隔）。'
         if (!名) return '🐟 建团失败：没给团队名。\n下一步：团队名必填（唯一·不含 / \\ | ｜ ..）。'
@@ -6132,6 +6202,10 @@ function audit(action, detail, 团, 根) {
         if (!墙文) return '🐟 建团失败：没给围墙文件夹路径。\n下一步：第一步指定围墙文件夹＝新团数据根（任务板/会议室/状态落此），路径必填。'
         const 墙 = path.resolve(墙文)
         if (墙 === path.resolve(path.parse(墙).root) || 墙 === path.resolve('/')) return '🐟 建团失败：围墙文件夹指向系统根（' + 墙 + '）。\n下一步：指定具体目录。'
+        // R1（P1-008）：teamsDir 空/相对路径时建团会把团队 JSON 写到 cwd——硬拒并指路（墙根正常仍走原校验）。
+        if (!teamsDir || !path.isAbsolute(teamsDir)) {
+          return '🐟 建团失败：插件配置的团队配置目录不可用（teamsDir=' + String(teamsDir || '(空)') + '·非绝对路径或未配）。\n下一步：在插件配置里把 pondRoot 设为绝对路径（默认 ~/Desktop/鱼塘 亦可显式写），重启 DSH 后再建团。'
+        }
         const 团件 = path.join(teamsDir, 名 + '.json')
         if (fs.existsSync(团件)) return '🐟 建团失败：团队「' + 名 + '」已存在（' + 团件 + '）。\n下一步：换团队名。'
         const 已建 = []
@@ -6160,6 +6234,8 @@ function audit(action, detail, 团, 根) {
           const 板路 = path.join(板目, '任务板.md')
           // 批19（27v2 三.1）：建团团档记录 teamRoot＝墙根——团根取() 优先读此字段，新团各住各家；老团无字段回退 pondRoot 零迁移。
           const 团 = { teamName: 名, teamTag: '团-' + 名, teamRoot: 墙, taskBoardPath: 板路, workOrderPrefix: 'FP', meetingsDir: 会目, members: 成员行 }
+          // P1-013（08.07 热修）：首装无「团队配置」目录时，写团件前先确保 teamsDir 存在（否则 ENOENT）；异常由外层回滚零残留
+          fs.mkdirSync(teamsDir, { recursive: true })
           const tmp = path.join(teamsDir, '.tmp-' + 名 + '-' + process.pid + '-' + Date.now())
           fs.writeFileSync(tmp, JSON.stringify(团, null, 2), 'utf8')
           fs.renameSync(tmp, 团件)

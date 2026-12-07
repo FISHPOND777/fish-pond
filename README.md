@@ -1,6 +1,6 @@
 # 🐟 鱼塘（fish-pond）
 
-多窗口 AI 团队协作插件 v0.8.7。**把多个 AI 聊天窗口组成一支分工协作的团队**：报到认领身份、任务板派单回执、一键开会、面板指挥台。**插件是壳，团队是配置**——团队怎么组成由配置文件决定，插件本身不写死任何团队；换一个项目，改团队配置 JSON 就行，插件不用动。自带**真面板**（React 组件＋官方 slot 注入，团队指挥台）：成员架构图＋身份卡/任务编辑＋开场提示词一键复制＋多团切换。
+多窗口 AI 团队协作插件 v0.8.8。**把多个 AI 聊天窗口组成一支分工协作的团队**：报到认领身份、任务板派单回执、一键开会、面板指挥台。**插件是壳，团队是配置**——团队怎么组成由配置文件决定，插件本身不写死任何团队；换一个项目，改团队配置 JSON 就行，插件不用动。自带**真面板**（React 组件＋官方 slot 注入，团队指挥台）：成员架构图＋身份卡/任务编辑＋开场提示词一键复制＋多团切换。
 
 ![鱼塘插件预览：聊天窗口变团队——任务板、身份卡、会议、面板](https://raw.githubusercontent.com/FISHPOND777/fish-pond/main/panel-3things.png)<!-- 真值化 2026-12-05：FISHPOND777/fish-pond·main 分支·raw 实测 200 -->
 
@@ -9,7 +9,7 @@
 ## 安装与升级
 
 ```bash
-dsh plugin --profile web add fish-pond-dsh
+dsh plugin --profile <p> add fish-pond-dsh
 ```
 
 装好后默认工作目录是 `~/Desktop/鱼塘`、默认团队名是「示例团队」（举例）——在配置里改成你自己的就行，改法见下面第一步与「团队配置」。
@@ -19,6 +19,12 @@ dsh plugin --profile web add fish-pond-dsh
 ## 快速上手（照做就会用）
 
 > 装好后默认工作目录是 `~/Desktop/鱼塘`、默认团队名是「示例团队」（举例）——在配置里改成你自己的就行，改法见下面第一步与「团队配置」。
+
+### 扫板宽限与截断说明（rc2 文档补齐）
+- **自动扫板宽限**：`scanGraceMinutes`（默认 10 分钟）——派单/认领后宽限期内不补投；宽限按次累计达 2 次转「未报到」提示。**重启后宽限从 0 起算**：状态账记录 bootId，新 boot 清零宽限/冷却/上限计数，同 boot 30 秒内多轮扫板合并为同一轮。
+- **已认领与未认领分计补投**：`scanRepostLimit`（默认 2）分别约束「已认领进度提醒」与「未认领补投」，互不挤占；打回时两类计数清零重进。
+- **数据截断**：面板树/列表按行截断；板面补投行只留最新一笔，全量历史（最近 20 次）进 `扫板状态.json`。
+- **架构差异**：本插件与官方协作工具的实现差异见 `docs/DETAIL.md`。
 
 ### 先花 1 分钟看懂面板
 
@@ -57,7 +63,7 @@ dsh plugin --profile web add fish-pond-dsh
 
 ### 第一步：建团
 
-目前建团靠手改配置文件（还没有一键向导），照下面四步做：
+面板「创建第一个团队」按钮一键建团（空配置首启即可用：默认落 `~/Desktop/鱼塘/团队配置`，填团名与墙根文件夹即建）。手动方式如下（备用）：
 
 1. **新建一个文件夹**当团队的工作目录（pondRoot），比如 `~/Desktop/鱼塘/`。任务板、身份、审计日志都存这里。
 2. **改插件配置**：插件默认工作目录就是 `~/Desktop/鱼塘`、默认团队名「示例团队」——不自定义就跳过这步。要自定义：在 DSH 的 profile 配置里给本插件加 config override，把 `pondRoot` 指到你的文件夹、`activeTeam`（当前干活的团）填你的团队名；覆盖为整体替换，请重述全部要保留的键。
@@ -82,7 +88,7 @@ dsh plugin --profile web add fish-pond-dsh
 
 换个新窗口接着干：用 pond_get_opening_prompt 取她的开场提示词（或在面板成员卡点 📋 一键复制），把分隔线内全部内容粘贴到新窗口发送，她就能无缝接续——第一行是报到口令，别删。
 
-## 十六工具一览与权限矩阵（契约）
+## 十九工具一览与权限矩阵（契约）
 
 | 工具 | 干什么 | 谁能用 |
 |---|---|---|
@@ -101,9 +107,14 @@ dsh plugin --profile web add fish-pond-dsh
 | `pond_scan_board` | 扫板补投（自动＋人工） | 总指挥 |
 | `pond_search_archive` | 搜归档片与旧会议纪要 | 全员（只读） |
 | `pond_export_sanitized` | 导出脱敏任务板副本给外部协测 | 全员（只读原板） |
-| `pond_leader_absence` | 查总指挥是否连续缺位 | 全员（只读） |
+| `pond_leader_absence` | 查总指挥是否连续缺位（需 `任务板/锚索引.md` 两批锚；无锚时返回「不打扰·尚未积累锚」） | 全员（只读） |
+| `pond_create_team` | 建团向导（原子创建＋切团；面板首启亦可建） | 总指挥（面板/工具） |
+| `pond_switch_team` | 切换当前团（全局·其他窗提示不在当前团） | 总指挥 |
+| `pond_delete_team` | 删除团队（删前快照留档·不可恢复） | 总指挥（须用户明示 confirm:true） |
 
-**权限矩阵**：全员可用九件（pond_read_board／pond_claim_task／pond_write_receipt／pond_meeting_record／pond_meeting_speak／pond_get_opening_prompt／pond_search_archive／pond_export_sanitized／pond_leader_absence，其中认领与回执按「只能动自己的单」归属守卫）；总指挥专属七件（pond_assign_task／pond_call_meeting／pond_meeting_summarize／pond_reset_identity／pond_edit_task／pond_edit_member／pond_scan_board，由团队配置 canAssign 闸锁定，全团至多一位总指挥）；用户级两件（pond_reset_identity／pond_edit_member，总指挥之外还须用户明示）。总指挥不专属的面板操作走同一套守卫（用户经面板操作按总指挥权对待，全部记审计）。
+**权限矩阵**：全员可用九件（pond_read_board／pond_claim_task／pond_write_receipt／pond_meeting_record／pond_meeting_speak／pond_get_opening_prompt／pond_search_archive／pond_export_sanitized／pond_leader_absence，其中认领与回执按「只能动自己的单」归属守卫）；总指挥专属十件（pond_assign_task／pond_call_meeting／pond_meeting_summarize／pond_reset_identity／pond_edit_task／pond_edit_member／pond_scan_board／pond_create_team／pond_switch_team／pond_delete_team，由团队配置 canAssign 闸锁定，全团至多一位总指挥）；用户级两件（pond_reset_identity／pond_edit_member，总指挥之外还须用户明示）。总指挥不专属的面板操作走同一套守卫（用户经面板操作按总指挥权对待，全部记审计）。
+
+> 锚索引生成责任：`任务板/锚索引.md` 由建团时生成、首次滚行归档时带出（两个以上锚批号后 `pond_leader_absence` 才判「连续两批」）。
 
 ## 功能
 
@@ -162,7 +173,7 @@ dsh plugin --profile web add fish-pond-dsh
 - `memberId`：成员唯一编号。**手写配置自填稳定拼音串、定了不要改**（改 id 等于断身份锁）；面板「＋ 加成员」会自动生成，不用手填。必须唯一，插件校验重复直接报错。
 - `name`：报到名（她报到时说的名字）。
 - `role`／`duty`：角色与职责说明（面板成员卡上显示）。
-- `canAssign`：是否有派单权（总指挥 true，全团至多一个）。只有 `canAssign: true` 的成员能用派单／开会／编辑／重置／扫板工具（pond_assign_task / pond_call_meeting / pond_meeting_summarize / pond_edit_task / pond_edit_member / pond_reset_identity / pond_scan_board）。
+- `canAssign`：是否有派单权（总指挥 true，全团至多一个）。只有 `canAssign: true` 的成员能用派单／开会／编辑／重置／扫板工具（pond_assign_task / pond_call_meeting / pond_meeting_summarize / pond_edit_task / pond_edit_member / pond_reset_identity / pond_scan_board / pond_create_team / pond_switch_team / pond_delete_team）。
 - `prompt`：写给她的工作守则（注入她窗口的系统提示）。
 - `openingPrompt`（可选）：自定义开场提示词；pond_get_opening_prompt 优先用它（报到口令仍自动前置），不填则自动组装。
 
@@ -229,3 +240,11 @@ node --check client.js         # 语法验证（浏览器 React 面板）
 这些命令给开发者自测用，**普通用户装好即用，不用跑**。改代码后重启 DSH 生效。作者工作区另有一套沙盒自测脚本（工具层 165 项、面板数据桥＋12 工具回归 59 项、面板静态自检 32 项，不随发布包附带），覆盖工具行为、面板数据桥与矩阵对齐回归。
 
 面板模块：`client.js`（浏览器 React 面板，slot 注入）＋`panel-server.js`（Host 数据桥，/api 只读数据＋编辑路由）。使用技巧与常见坑见发布目录里的《使用速查卡.md》；逐版本改动见包内 CHANGELOG.md。
+## 卸载与安装（重建提示）
+- 卸载按钮失败时改手工移除加载软链：删 `/Users/duck/.dsh/profiles/desktop/node_modules/fish-pond-dsh` 软链即可（无 skill-link 目录；不影响 鱼塘 数据目录）。
+- 安装任意插件会重建 node_modules；file: 挂载的插件须登记进依赖清单，否则其装件会被清洗。重装后请重建 node_modules（`npm install`），勿复用旧 node_modules。
+
+## 观察与已知行为（文档标注）
+- 建团自动切换仅记单条审计行（建团行）；切团为双审计：新团账记「切入」、旧团账记「切出」各一行。
+- 当前团文件有新旧两个位置：以新位（团队配置/当前团.json）为准；老位（状态/当前团.json）为兼容残留，切换时不清理（死档）。
+- 团队根目录 mtime 随文件操作变化，请勿以根 mtime 判断团队状态或变更。

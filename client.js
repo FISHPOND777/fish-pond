@@ -209,8 +209,8 @@ window.__ModuleLoader__.load({
       // 新态插在在线判定后、offlineSub 前（statusKey 链 4→5）；live 归档窗经 archivedIdentities、重启后离线归档落盘窗经 archivedTargetNames 两路归入。
       archivedOffline: '离线（已归档）',
       archivedOfflineHint: '窗口被用户归档＝暂停成员活动（算退出团）；取消归档即归队·不需重新报到',
-      archiveAwareOff: '归档感知回退：本机未注入 workspaceRegistry·以回退态运行',
-      archiveAwareOffHint: '归档判定暂时没开（系统少一个服务）：这期间归档窗先当在线算。等服务就绪，点⟳刷新。',
+      archiveAwareOff: '归档判定未启用（缺归档服务）',
+      archiveAwareOffHint: '本机未提供归档服务（workspaceRegistry）：已归档的窗口暂按在线处理；服务就绪后自动生效，点 ⟳ 可重试。',
       windows: '{n} 窗',
       windowsHint: '她当前在 {n} 个窗口在线报到（接续新窗口是允许的）',
       leadBadge: '📌 总指挥',
@@ -270,6 +270,11 @@ window.__ModuleLoader__.load({
       confirm: '确认',
       fieldName: '名字',
       fieldRole: '角色',
+      // rc.5（批27 清零）：成员卡权限徽章文案
+      permLeader: '总指挥',
+      permMember: '成员',
+      permHint: '权限徽章＝派单权（canAssign）：总指挥可派单/开会/验收；该权限不可在面板修改',
+      permNote: '派单权（canAssign）不可在面板修改：由总指挥按团队需要分配；成员卡上的徽章只读展示。',
       fieldDuty: '职责',
       fieldPrompt: '工作守则',
       fieldPromptHint: '写给她的工作要求，比如「说话一律中文」「干完写回执」',
@@ -346,11 +351,11 @@ window.__ModuleLoader__.load({
       if (!res.ok) throw new Error('HTTP ' + res.status)
       return await res.json()
     }
-    async function postAction(action, args) {
+    async function postAction(action, args, team) {
       const res = await fetch('api/pond-panel.action', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action, args })
+        body: JSON.stringify({ action, args, team: team || '' })
       })
       const data = await res.json().catch(() => null)
       if (!data) throw new Error('HTTP ' + res.status)
@@ -601,6 +606,8 @@ window.__ModuleLoader__.load({
         // 区三：徽章（角色＋报到状态＋窗口数）
         h('div', { className: 'fp-cardBadges', key: 'badges' }, [
           h('span', { className: 'fp-badge', key: 'role' }, member.role || '成员'),
+          // rc.5（批27 清零）：权限徽章显式化——canAssign=true「总指挥」否则「成员」，与 role 文本分离；不可在面板编辑
+          h('span', { className: 'fp-badge' + (member.canAssign === true ? ' fp-badgeLead' : ''), key: 'perm', title: t('permHint') }, member.canAssign === true ? t('permLeader') : t('permMember')),
           h('span', { className: 'fp-statusText', key: 'st', title: t(statusKey + 'Hint') }, t(statusKey)),
           checkedIn && onlineWindows > 1 ? h('span', { className: 'fp-statusText', key: 'win', title: fmt(t('windowsHint'), { n: onlineWindows }) }, fmt(t('windows'), { n: onlineWindows })) : null
         ]),
@@ -686,6 +693,7 @@ window.__ModuleLoader__.load({
       }, [
         h(Field, { label: t('fieldName'), key: 'name' }, h('input', { className: 'fp-input', value: name, placeholder: t('fieldNamePh'), onChange: e => setName(e.target.value) })),
         h(Field, { label: t('fieldRole'), key: 'role' }, h('input', { className: 'fp-input', value: role, placeholder: t('fieldRolePh'), onChange: e => setRole(e.target.value) })),
+        h('div', { className: 'fp-fieldHint', key: 'permNote' }, t('permNote')),
         h(Field, { label: t('fieldDuty'), key: 'duty' }, h('textarea', { className: 'fp-textarea', value: duty, placeholder: t('fieldDutyPh'), onChange: e => setDuty(e.target.value) })),
         h(Field, { label: t('fieldPrompt'), key: 'prompt' }, [
           h('textarea', { className: 'fp-textarea', value: prompt, placeholder: t('fieldPromptPh'), onChange: e => setPrompt(e.target.value), key: 'ta' }),
@@ -901,12 +909,17 @@ window.__ModuleLoader__.load({
       const runAction = useCallback(async (action, args, okMsg) => {
         setBusy(true)
         try {
-          const res = await postAction(action, args)
+          // R1（P1-010）：带上面板当前显示团——服务端校验 team≠运行时团即拒写（防串团编辑）。
+          const res = await postAction(action, args, team || (data && data.team) || '')
           if (res.ok) {
             // N13 修复（FP-14）：成功只弹简短结果（首行摘要），不再倾倒整段工具输出
             const brief = String(res.result || '').split('\n')[0].trim()
             onToast(okMsg || brief || t('copied'), true)
             setModal(null)
+            // rc.3（P1-010 补）：跨团动作成功后先切到目标/新团视图再重载，避免重载后仍看旧团。
+            if (action === 'switch_team') setTeam(args && args.teamName ? args.teamName : '')
+            if (action === 'create_team') setTeam(args && args.teamName ? args.teamName : '')
+            if (action === 'delete_team') setTeam('')
             reload()
           } else {
             // N1：失败弹 ⚠️＋错误原文（工具话术自带下一步），不再假成功
@@ -928,7 +941,8 @@ window.__ModuleLoader__.load({
       // 批11（蓝图批7·P0-3 建团向导 MVP）：无团空态建团块（按钮显隐＋内联表单）
       const [showCt, setShowCt] = useState(false)
       const [ctForm, setCtForm] = useState({ name: '', path: '', members: '' })
-      const 无团 = data && Array.isArray(data.teams) && data.teams.length === 0
+      // R1（P1-008）：服务端空态显式 empty:true；兼容旧版 teams 空数组判定。
+      const 无团 = data && (data.empty === true || (Array.isArray(data.teams) && data.teams.length === 0))
 
       // 头部：标题＋团队选择器＋刷新＋关闭由外层 FishPondAction 提供关闭；这里放团队选择与刷新
       const header = h('div', { className: 'fp-header', key: 'hd' }, [
@@ -989,6 +1003,10 @@ window.__ModuleLoader__.load({
       } else if (data) {
         const openOrders = orders.filter(o => !o.closed)
         body = h(React.Fragment, null, [
+          // R1（P1-010 三值显式化）：配置写的是旧团、运行时已切走时给黄字提示（不静默）。
+          data.staleConfig && data.team === data.activeTeam ? h('div', { className: 'fp-notice', key: 'stale' }, '⚠ 配置文件里的当前团是「' + (data.configActiveTeam || '未配置') + '」，运行时已是「' + (data.activeTeam || '未指定') + '」（切团后配置未同步·重启前以运行时为准）') : null,
+          // P2-010（rc2）：工单解析失败黄字（身份上下文/团队配置仍可用·不整体报错）
+          data.orderError ? h('div', { className: 'fp-notice', key: 'oerr' }, '⚠ ' + data.orderError) : null,
           h('div', { className: 'fp-createTeam', key: 'ct' }, [
             无团 ? h('div', { className: 'fp-guideText', key: 'cth' }, '🏗️ ' + t('createTeamHint')) : null,
             !showCt ? h('button', { type: 'button', className: 'fp-btn fp-btnPrimary', style: { minWidth: '96px', justifyContent: 'center' }, key: 'ctb', onClick: () => setShowCt(true) }, 无团 ? t('createTeam') : t('ctSubmit')) : null,
@@ -1021,7 +1039,7 @@ window.__ModuleLoader__.load({
             h('span', { className: 'fp-guideText', key: 'gt' }, '💡 ' + t('firstOpenGuide')),
             h('button', { type: 'button', className: 'fp-iconBtn', key: 'gc', title: t('close'), 'aria-label': t('close'), onClick: closeGuide }, '✕')
           ]) : null,
-          !editable ? h('div', { className: 'fp-notice', key: 'ro' }, ['🔒 ', fmt(t('readonlyHint'), { team: data.team, active: data.activeTeam })]) : null,
+          !editable && data.team ? h('div', { className: 'fp-notice', key: 'ro' }, ['🔒 ', fmt(t('readonlyHint'), { team: data.team, active: data.activeTeam })]) : null,
           error ? h('div', { className: 'fp-error', key: 'err' }, error) : null,
           h(Overview, { data, t, key: 'ov' }),
           h('div', { className: 'fp-section', key: 'mm' }, [

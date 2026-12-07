@@ -84,8 +84,15 @@ function readTeamData(api, teamName) {
   if (shapeError) return { error: shapeError }
 
   // 任务板工单（板尾最新为准；读不到板不报错，标记 boardExists:false）
+  // P2-010（rc2）：工单解析失败不连坐身份上下文——兜底为空清单并记 orderError（面板黄字），团队配置/身份照常。
+  let orders = []
+  let orderError = ''
   const boardRaw = api.readText(team.taskBoardPath)
-  const orders = boardRaw === null ? [] : api.allOrderBlocks(boardRaw).map(b => parseOrder(api, b))
+  try {
+    orders = boardRaw === null ? [] : api.allOrderBlocks(boardRaw).map(b => parseOrder(api, b))
+  } catch (e) {
+    orderError = '工单清单解析异常：' + (e?.message ?? String(e)) + '（身份上下文与团队配置仍可用）'
+  }
 
   // 窗口身份（按团隔离：pondRoot/状态/<团>/窗口身份.json；读不到视为空）
   let identities = {}
@@ -95,7 +102,7 @@ function readTeamData(api, teamName) {
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) identities = raw
   } catch { /* 身份文件不存在/损坏：视为无人报到 */ }
 
-  return { team, orders, identities, boardExists: boardRaw !== null }
+  return { team, orders, identities, boardExists: boardRaw !== null, orderError }
 }
 
 // P0-3（FP-20261203-V3 步3）：落盘身份与运行期名单差集→per-member 警示字段（纯数据判定·非 UI 渲染行）。
@@ -137,48 +144,67 @@ export function registerPanelServer(ctx, api) {
       requestBody: 'buffered',
       fetch: (request) => {
         try {
+          const 运行时团 = typeof api.activeTeamGet === 'function' ? api.activeTeamGet() : ''
           const teams = api.allTeamNames()
           const url = new URL(request.url, 'http://dsh.internal')
           const requested = url.searchParams.get('team')
           // 只接受名单内的团名，防路径穿越；缺省/非法回退活跃团
-          const teamName = (requested && teams.includes(requested)) ? requested : api.activeTeam
+          if (requested && !teams.includes(requested)) {
+            return jsonResponse({ ok: false, error: '🐟 请求的团「' + requested + '」不存在（可能已被删除或改名）。\n下一步：点面板「刷新」重新取团队列表后再选。' }, 404)
+          }
+          if (teams.length === 0) {
+            // R1（P1-008）：真无团＝给空态（ok:true＋empty:true），前端无团块才可渲染建团向导；不是错误。
+            return jsonResponse({
+              ok: true, empty: true, teams: [], activeTeam: 运行时团,
+              configActiveTeam: api.configActiveTeam, staleConfig: 运行时团 !== api.configActiveTeam,
+              team: '', teamName: '', members: [], taskBoardPath: '', orders: [], identities: {},
+              runtimeIdentities: [], hints: null, memberWarnings: {}, pendingNotifications: [],
+              archivedIdentities: [], archivedTargetNames: {}, archiveAware: false, boardExists: false,
+              selfCheck: null, pending: { 态: '无团', 因: '尚未建团', 项: [] }, editable: false,
+              leaderName: ''
+            })
+          }
+          const teamName = requested || 运行时团
           const data = readTeamData(api, teamName)
           if (data.error) {
-            return jsonResponse({ ok: false, error: data.error, teams, activeTeam: api.activeTeam, team: teamName })
+            return jsonResponse({ ok: false, error: data.error, teams, activeTeam: 运行时团, team: teamName })
           }
           return jsonResponse({
             ok: true,
             teams,
-            activeTeam: api.activeTeam,
+            activeTeam: 运行时团,
+            configActiveTeam: api.configActiveTeam,
+            staleConfig: 运行时团 !== api.configActiveTeam,
             team: teamName,
             teamName: data.team.teamName || teamName,
             members: data.team.members,
             taskBoardPath: data.team.taskBoardPath,
             orders: data.orders,
+            orderError: data.orderError || '',
             identities: data.identities,
             // E 乙（投票③乙·板 L1609）：在线已报到窗口运行期 overlay（只读 installed 内存·绝不写盘）。
             // 独立窗身份不落盘→只读 identities 会显「未报到」（用户困惑根因）；小弟窗关掉后落盘仍在→须区分在线/已报到。
             // 运行期身份只属活跃团（跨团报到被拒）；看非活跃团时给空名单，面板回退落盘口径。
-            runtimeIdentities: (teamName === api.activeTeam && typeof api.runtimeIdentities === 'function') ? api.runtimeIdentities() : [],
+            runtimeIdentities: (teamName === 运行时团 && typeof api.runtimeIdentities === 'function') ? api.runtimeIdentities() : [],
             // P1-4＋P0-3（V3步3）：hints＝panelState 六槽预览（仅活跃团·非活跃团 null 键仍在）＋
             //   memberWarnings＝落盘与运行期差集 per-member 警示字段（纯数据判定·客户端只读渲染）。
-            hints: (teamName === api.activeTeam && typeof api.panelHints === 'function') ? api.panelHints() : null,
-            memberWarnings: (teamName === api.activeTeam && typeof api.runtimeIdentities === 'function') ? memberWarningsOf(data.identities, api.runtimeIdentities()) : {},
+            hints: (teamName === 运行时团 && typeof api.panelHints === 'function') ? api.panelHints() : null,
+            memberWarnings: (teamName === 运行时团 && typeof api.runtimeIdentities === 'function') ? memberWarningsOf(data.identities, api.runtimeIdentities()) : {},
             // P1-3（V3步4）：pendingNotifications＝通知三态账摘要（认领/回执/完工·排队中/已发送/发送失败；仅活跃团·非活跃团空数组键仍在）。
             // 只读内存账（绝不落盘·FP-11），最新在前；观测量供面板与考卷锚定。
-            pendingNotifications: (teamName === api.activeTeam && typeof api.通知账摘要 === 'function') ? api.通知账摘要() : [],
+            pendingNotifications: (teamName === 运行时团 && typeof api.通知账摘要 === 'function') ? api.通知账摘要() : [],
             // 归档退出团（加性3字段·仅活跃团·与 runtimeIdentities 同款闸）：
             //   archivedIdentities＝live 已归档窗运行期名单（谓词甲）；archivedTargetNames＝落盘离线路 roster name→id 映射（谓词乙·R3）；
             //   archiveAware＝workspaceRegistry 注入是否就绪（false→面板头部小字提示归档判定未启用·注入可见化）。
-            archivedIdentities: (teamName === api.activeTeam && typeof api.archivedIdentities === 'function') ? api.archivedIdentities() : [],
-            archivedTargetNames: (teamName === api.activeTeam && typeof api.archivedTargetNames === 'function') ? api.archivedTargetNames() : [],
-            archiveAware: (teamName === api.activeTeam && typeof api.archiveAware === 'function') ? api.archiveAware() : false,
+            archivedIdentities: (teamName === 运行时团 && typeof api.archivedIdentities === 'function') ? api.archivedIdentities() : [],
+            archivedTargetNames: (teamName === 运行时团 && typeof api.archivedTargetNames === 'function') ? api.archivedTargetNames() : [],
+            archiveAware: (teamName === 运行时团 && typeof api.archiveAware === 'function') ? api.archiveAware() : false,
             boardExists: data.boardExists,
             // 令011 7.3：最近一次运行时自检报告（只读·仅活跃团·与归档字段同款闸）。
             // 报告由 index 侧开机/批次交付/故障恢复时产出并落盘；这里不重跑自检，避免每次 GET 写盘。
-            selfCheck: (teamName === api.activeTeam && typeof api.selfCheck === 'function') ? api.selfCheck() : null,
-            pending: (teamName === api.activeTeam && typeof api.面板等你点头 === 'function') ? api.面板等你点头() : { 态: '未知', 因: '非当前团或取数未就绪', 项: [] },
-            editable: teamName === api.activeTeam,
+            selfCheck: (teamName === 运行时团 && typeof api.selfCheck === 'function') ? api.selfCheck() : null,
+            pending: (teamName === 运行时团 && typeof api.面板等你点头 === 'function') ? api.面板等你点头() : { 态: '未知', 因: '非当前团或取数未就绪', 项: [] },
+            editable: teamName === 运行时团,
             leaderName: api.leaderName()
           })
         } catch (e) {
@@ -199,11 +225,12 @@ export function registerPanelServer(ctx, api) {
       requestBody: 'buffered',
       fetch: () => {
         try {
+          const 运行时团 = typeof api.activeTeamGet === 'function' ? api.activeTeamGet() : ''
           const teams = api.allTeamNames()
           const version = typeof api.version === 'function' ? api.version() : '未知'
-          return jsonResponse({ ok: true, mounted: true, version, teamName: api.activeTeam, teams })
+          return jsonResponse({ ok: true, mounted: true, version, teamName: 运行时团, teams })
         } catch (e) {
-          return jsonResponse({ ok: false, mounted: false, error: '🐟 健康探针异常：' + (e?.message ?? String(e)) + '\n下一步：点面板「刷新」重试；若持续失败，重启 DSH 恢复面板。' }, 500)
+          return jsonResponse({ ok: false, mounted: false, error: '🐟 健康探针异常：' + (e?.message ?? String(e)) + '（口径：始终 200 JSON，ok:false 表示探针未就绪）' }, 200)
         }
       }
     }), 'fish-pond: 健康探针路由 /api/pond-panel.health')
@@ -221,8 +248,15 @@ export function registerPanelServer(ctx, api) {
           } catch {
             return jsonResponse({ ok: false, error: '🐟 面板操作请求体不是合法 JSON。\n下一步：点面板「刷新」重新加载后再试；若仍失败，重启 DSH 恢复面板。' }, 400)
           }
+          const 运行时团 = typeof api.activeTeamGet === 'function' ? api.activeTeamGet() : ''
+          // rc.3（P1-010 补）：动作先解析；切换/建团/删团是跨团动作（自身带目标团），豁免视图团校验。
           const action = body && body.action
           const args = (body && body.args && typeof body.args === 'object') ? body.args : {}
+          const 跨团动作 = action === 'switch_team' || action === 'delete_team' || action === 'create_team'
+          const 请求团 = body && body.team
+          if (!跨团动作 && 请求团 && 请求团 !== 运行时团) {
+            return jsonResponse({ ok: false, error: '🐟 当前面板视图是查看团「' + 请求团 + '」，运行时当前团是「' + 运行时团 + '」：非当前团视图只读，不能编辑。\n下一步：在面板顶部切回当前团（或点刷新）后再操作。' }, 409)
+          }
           const toolName = ACTION_TOOLS[action]
           if (!toolName) {
             // N12 修复（FP-14）：话术两要素（发生了什么＋下一步），内部动作名不暴露给用户
