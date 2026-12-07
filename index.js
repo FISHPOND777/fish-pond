@@ -103,6 +103,25 @@ function 归档候选判定(板全文, 豁免串 = ['挂账', '待裁', '冻结'
   return 候选
 }
 
+// FP-113 V-007 兜底候选（v7新增）：工单块候选为空且板超闸时，启用「已办结非工单块」兜底——指针/公告/开会/发言行；
+// 保留最新一条指针（不滚）；待裁/挂账/冻结行永不滚；返回单行块（最旧在前），由 真自动归档 幂等/片写复用。
+function 兜底候选判定(板全文, 豁免串 = ['挂账', '待裁', '冻结']) {
+  if (typeof 板全文 !== 'string') return []
+  const 行们 = 板全文.split('\n')
+  let 末指针 = -1
+  for (let i = 0; i < 行们.length; i++) if (/^【指针】/.test(行们[i])) 末指针 = i
+  const 候选 = []
+  for (let i = 0; i < 行们.length; i++) {
+    const 行 = 行们[i]
+    if (!/^(?:【指针】|【开会】|📢|【发言】|\d{4}-\d{2}-\d{2}.*｜)/.test(行)) continue
+    if (i === 末指针) continue
+    if (豁免串.some(s => 行.includes(s))) continue
+    if (!行.trim()) continue
+    候选.push(行)
+  }
+  return 候选
+}
+
 // 批23（23号·F5）：板预警预算——写后 6900+ 且未超闸且板内无预警行→板尾追加黄字预警行（并入字节重算·加行后仍<板闸才带行写）
 function 板预警预算(内容, 板闸) {
   const 字节 = Buffer.byteLength(内容, 'utf8')
@@ -244,7 +263,8 @@ function writeText(file, content, base, append) {
       // 批23（23号·F5）先滚后写原子序：候选判定以「写前板」为基（调用方传 base 用 base·否则写前读盘·读不到退 content）——
       // 本次新增/状态翻转的块不在写前板里→不被滚；被滚块从新板同串移除；净后仍超闸才影子拒写。
       const 判基 = (typeof base === 'string' && base !== ABSENT) ? base : (() => { try { return fs.readFileSync(file, 'utf8') } catch { return content } })()
-      const 候选 = 归档候选判定(判基)
+      let 候选 = 归档候选判定(判基)
+      if (候选.length === 0) { const 兜 = 兜底候选判定(判基); if (兜.length) 候选 = 兜 }
       if (候选.length > 0) {
         const 归 = 真自动归档(判基, 候选, 板路径)
         if (归 && 归.提交) {
@@ -6276,7 +6296,7 @@ function audit(action, detail, 团, 根) {
           const check = requireIdentity(exec)
           if (check.error) return check.error
           const 面板态 = !!(check.identity && check.identity.viaPanel === true)
-          if (!面板态 && check.identity && check.identity.canAssign !== true) return '🐟 只有鱼大（总指挥）能删除团队。\n下一步：报总指挥删除，或经面板（团队管理）操作。'
+          if (!面板态 && check.identity && check.identity.canAssign !== true) { const lname = leaderName(); return '🐟 只有' + lname + '（总指挥）能删除团队。\n下一步：报' + lname + '删除，或经面板（团队管理）操作。' }
           const 团名原 = String(args?.teamName ?? '')
           const 团名 = 团名原.trim()
           if (!团名) return '🐟 团队名必填：pond_delete_team(teamName, confirm:true)。'
