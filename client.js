@@ -221,7 +221,7 @@ window.__ModuleLoader__.load({
       noOrders: '还没有任务。总指挥说声「派单」派一个，这里马上出现。',
       noBoard: '任务板文件没找到。下一步：检查团队配置里的任务板文件路径（taskBoardPath）是不是指对了地方。',
       createTeam: '创建第一个团队',
-      createTeamHint: '还没有团队。点「创建第一个团队」：填团队名＋指定围墙文件夹（团队数据都放这里），成员可以跳过（自动把你记为团长）。',
+      createTeamHint: '还没有团队。点「创建第一个团队」：填团队名＋指定围墙文件夹（团队数据都放这里），成员至少填一位（第一位自动任团长）。',
       ctName: '团队名（必填·唯一）',
       ctPath: '围墙文件夹（必填·新团数据根）',
       ctMembers: '成员名（必填·逗号分隔·首位任团长）',
@@ -231,7 +231,7 @@ window.__ModuleLoader__.load({
       ctBusy: '创建中…',
       ctPlaceholderName: '例如：鱼塘插件开发团',
       ctPlaceholderPath: '例如：/Users/你的名字/Documents/鱼塘/团队一',
-      ctPlaceholderMembers: '例如：鱼三、鱼四（可留空）',
+      ctPlaceholderMembers: '例如：鱼三、鱼四（必填·至少一位）',
       switchTeamShort: '切团',
       switchTeamHint: '把当前干活的团切到所选团（全局生效·需二次确认）。',
       switchTeamConfirm: '确定把当前团切到「{n}」吗？这是用户级操作：全插件切到新团，其他窗口按新团校验身份；目标团已存在才会成功。',
@@ -905,6 +905,10 @@ window.__ModuleLoader__.load({
       // 首开一行引导：localStorage 记关闭状态，刷新/重开不再重复弹（组件级 mock 可测，宿主层真实 localStorage 待真机验证）
       const [showGuide, setShowGuide] = useState(() => !guideDismissed())
       const closeGuide = useCallback(() => { markGuideDismissed(); setShowGuide(false) }, [])
+      // 批11（蓝图批7·P0-3 建团向导 MVP）：无团空态建团块（按钮显隐＋内联表单）
+      // #3（119）：状态声明前移到 runAction 之前——建团成功后可在 runAction 里收起表单（no-use-before-define 合规）
+      const [showCt, setShowCt] = useState(false)
+      const [ctForm, setCtForm] = useState({ name: '', path: '', members: '' })
 
       const runAction = useCallback(async (action, args, okMsg) => {
         setBusy(true)
@@ -920,6 +924,8 @@ window.__ModuleLoader__.load({
             if (action === 'switch_team') setTeam(args && args.teamName ? args.teamName : '')
             if (action === 'create_team') setTeam(args && args.teamName ? args.teamName : '')
             if (action === 'delete_team') setTeam('')
+            // #3（119）：建团成功后收起表单并清空（失败保持展开可改错重试）
+            if (action === 'create_team') { setShowCt(false); setCtForm({ name: '', path: '', members: '' }) }
             reload()
           } else {
             // N1：失败弹 ⚠️＋错误原文（工具话术自带下一步），不再假成功
@@ -938,9 +944,6 @@ window.__ModuleLoader__.load({
       const openTask = (order) => setModal({ type: 'task', order })
       const openRemove = (member) => setModal({ type: 'remove', member })
       const openDeleteTask = (order) => setModal({ type: 'deleteTask', order })
-      // 批11（蓝图批7·P0-3 建团向导 MVP）：无团空态建团块（按钮显隐＋内联表单）
-      const [showCt, setShowCt] = useState(false)
-      const [ctForm, setCtForm] = useState({ name: '', path: '', members: '' })
       // R1（P1-008）：服务端空态显式 empty:true；兼容旧版 teams 空数组判定。
       const 无团 = data && (data.empty === true || (Array.isArray(data.teams) && data.teams.length === 0))
 
@@ -948,7 +951,8 @@ window.__ModuleLoader__.load({
       const header = h('div', { className: 'fp-header', key: 'hd' }, [
         h('span', { className: 'fp-title', key: 'ti' }, [h('img', { className: 'fp-logo', src: FP_LOGO_48, alt: '', key: 'lg' }), h('span', { className: 'fp-titleCol', key: 'tc' }, [
           h('span', { className: 'fp-titleText', key: 'tt' }, data ? (data.teamName || t('title')) : t('title')),
-          h('span', { className: 'fp-subtitle', key: 'sub' }, t('subtitle'))
+          h('span', { className: 'fp-subtitle', key: 'sub' }, t('subtitle')),
+          data && data.version ? h('span', { className: 'fp-subtitle fp-version', key: 'ver' }, '\u00a0· v' + data.version) : null
         ])]),
         data && data.teams && data.teams.length > 0 ? h('select', {
           className: 'fp-select fp-teamSelect', key: 'team', value: team || (data && data.team) || '',

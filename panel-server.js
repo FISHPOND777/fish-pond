@@ -161,7 +161,9 @@ export function registerPanelServer(ctx, api) {
               runtimeIdentities: [], hints: null, memberWarnings: {}, pendingNotifications: [],
               archivedIdentities: [], archivedTargetNames: {}, archiveAware: false, boardExists: false,
               selfCheck: null, pending: { 态: '无团', 因: '尚未建团', 项: [] }, editable: false,
-              leaderName: ''
+              leaderName: '',
+              // #5（119）：面板渲染版本号——与 health 路由同口径读自身 package.json
+              version: (typeof api.version === 'function' ? api.version() : '未知')
             })
           }
           const teamName = requested || 运行时团
@@ -205,7 +207,9 @@ export function registerPanelServer(ctx, api) {
             selfCheck: (teamName === 运行时团 && typeof api.selfCheck === 'function') ? api.selfCheck() : null,
             pending: (teamName === 运行时团 && typeof api.面板等你点头 === 'function') ? api.面板等你点头() : { 态: '未知', 因: '非当前团或取数未就绪', 项: [] },
             editable: teamName === 运行时团,
-            leaderName: api.leaderName()
+            leaderName: api.leaderName(),
+            // #5（119）：面板渲染版本号——与 health 路由同口径读自身 package.json
+            version: (typeof api.version === 'function' ? api.version() : '未知')
           })
         } catch (e) {
           return jsonResponse({ ok: false, error: '🐟 面板数据读取异常：' + (e?.message ?? String(e)) + '\n下一步：点面板「刷新」重试；若持续失败，确认插件已正常加载（窗口 pond_ 工具不受影响）。' }, 500)

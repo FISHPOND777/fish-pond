@@ -6193,11 +6193,11 @@ function audit(action, detail, 团, 根) {
     // 原子创建＋守卫（重名/非法名/墙根非空拒·空目录可建）＋零残留回滚＋切新团（当前团件进程内直写·与切团同特例）。
     const createTeam = {
       name: 'pond_create_team',
-      description: '建团向导（面板「创建第一个团队」按钮走此工具·只经面板显式确认）：新建团队＝原子创建（围墙文件夹下任务板/会议室/状态/<团>＋团队 JSON＋任务板首行＋审计）＋切到新团。成员可跳过（自动含创建者）。守卫：重名/非法名/墙根非空拒（空目录可建）/不可写→拒绝且零残留。',
+      description: '建团向导（面板「创建第一个团队」按钮走此工具·只经面板显式确认）：新建团队＝原子创建（围墙文件夹下任务板/会议室/状态/<团>＋团队 JSON＋任务板首行＋审计）＋切到新团。成员必填至少一位（首位任团长；窗口直调可省·自动含创建者）。守卫：重名/非法名/墙根非空拒（空目录可建）/不可写→拒绝且零残留。',
       parameters: { type: 'object', properties: {
         teamName: { type: 'string', description: '团队名（必填·唯一·不含 / \\ | ｜ .. 与首尾空格）' },
         wallPath: { type: 'string', description: '围墙文件夹（必填·新团数据根：任务板/会议室/状态落此；不存在则自动创建；已存在须为空目录否则拒）' },
-        members: { type: 'array', description: '可选成员名列表（可跳过·留空自动含创建者）', items: { type: 'string' } },
+        members: { type: 'array', description: '成员名列表（面板向导必填至少一位·首位任团长；窗口直调可省·留空自动含创建者）', items: { type: 'string' } },
         noSwitch: { type: 'boolean', description: '只建不切（true 时建团后不写当前团.json·不失效缓存·返回未切换话术；隔离测试/演示用，不误伤全团）' }
       }, required: ['teamName', 'wallPath'] },
       output: textOutput,
